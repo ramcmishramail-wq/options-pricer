@@ -1,0 +1,10 @@
+# Made-up positions from examples/sample_book.rs: spot 97, rate 4%, dividend 1%
+type,style,strike,expiry,quantity,price
+share,,,,250,
+call,american,105,29d,-800,0.27
+call,american,110,90d,-600,0.52
+call,european,100,181d,400,5.20
+put,american,95,29d,-700,1.68
+put,american,90,90d,-500,1.85
+put,american,80,90d,900,0.47
+put,european,95,181d,300,4.61

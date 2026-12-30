@@ -190,3 +190,28 @@ Sell one option for its Black-Scholes price, hold $\Delta$ shares, and adjust on
 ```
 
 To halve the risk you must trade four times as often, and every trade costs money. If the realised volatility differs from the one the option was sold at, the average profit moves by about vega times the difference. That is the sense in which selling an option and hedging it is a bet on volatility.
+
+## Risk of a whole book
+
+A book holds shares and options on one underlying. Each option is valued at its market price by finding the volatility behind that price, and keeps this volatility of its own from then on.
+
+**The stress test** prices the book again in full for every spot and volatility in the grid. An American exercise boundary does not depend on the spot, so each option needs only one per row.
+
+**Value at risk** is the loss $L$ that is exceeded with a chance of only $\alpha$, and **expected shortfall** is the average loss beyond it (Rockafellar and Uryasev):
+
+```math
+\text{ES} = \text{VaR} + \frac1\alpha\, E\big[(L - \text{VaR})^+\big] .
+```
+
+The spot is moved from 8 standard deviations down to 8 up in 800 steps. The book is priced at each, and the losses are sorted along with their probabilities. No random numbers are needed, and no Greeks either, which matters for a book that loses money on both sides.
+
+What remains are the assumptions. The return is normally distributed, with the volatility you give or else the average of the options, weighted by vega, and each option keeps its volatility. Real returns have fatter tails, and volatility tends to jump when prices fall. A day counts as 1/365 of a year, weekends included, as in the option prices. Over a week that hardly matters, but it makes the typical move of a single trading day a sixth too small.
+
+**Explaining a change.** Between two moments the value of a book changes by about
+
+```math
+\Delta\,\delta S + \tfrac12\Gamma\,\delta S^2 + \text{vega}\,\delta\sigma + \Theta\,\delta t + \rho\,\delta r
++ \text{vanna}\,\delta S\,\delta\sigma + \tfrac12\text{volga}\,\delta\sigma^2 + \text{charm}\,\delta S\,\delta t ,
+```
+
+with the Greeks at the first moment, added up over the positions. The rest is reported as unexplained. It is small for an ordinary day. A large one means that the market moved too far for the Greeks to describe, or that a price is wrong.

@@ -1,4 +1,4 @@
 /target
 /web/options_pricer.wasm
-/web/sample_chain.csv
+/web/sample_*.csv
 __pycache__/

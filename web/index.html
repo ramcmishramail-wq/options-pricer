@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Options pricing lab</title>
-<meta name="claude:search" content="An interactive options pricing calculator. Set a share price, strike, volatility and dates to price calls, puts and multi-leg strategies, see the Greeks and the early-exercise boundary, simulate delta hedging, shape a volatility smile, paste your own option quotes and compare pricing methods. A teal band states each result in one sentence above large charts.">
+<meta name="claude:search" content="An interactive options pricing calculator. Set a share price, strike, volatility and dates to price calls, puts and multi-leg strategies, see the Greeks and the early-exercise boundary, simulate delta hedging, shape a volatility smile, paste your own option quotes and compare pricing methods. Paste a portfolio of options for its value, Greeks, stress test and bad-week loss. A teal band states each result in one sentence above large charts.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b5d63'/%3E%3Cpath d='M6 22h9L26 8' fill='none' stroke='white' stroke-width='3.5'/%3E%3C/svg%3E">
@@ -23,6 +23,7 @@
     <nav aria-label="Views" id="nav">
       <a href="#option">Option</a>
       <a href="#strategy">Strategies</a>
+      <a href="#portfolio">Portfolio</a>
       <a href="#hedging">Hedging</a>
       <a href="#smile">Smile</a>
       <a href="#quotes">Your quotes</a>
@@ -30,7 +31,7 @@
     </nav>
     <div class="result">
       <h1 id="headline" aria-live="polite">Loading the pricing engine</h1>
-      <p id="summary">It is about 250 KB and runs in your browser.</p>
+      <p id="summary">It is about 330 KB and runs in your browser.</p>
     </div>
   </div>
 </header>
@@ -42,6 +43,11 @@
     </figure>
     <figure id="chart-strategy" data-view="strategy">
       <figcaption>Profit or loss, per share</figcaption>
+    </figure>
+    <figure data-view="portfolio">
+      <figcaption id="grid-name"></figcaption>
+      <table class="heat" id="grid"></table>
+      <p class="help">Choose a cell to see where its profit or loss comes from.</p>
     </figure>
     <figure id="chart-hedging" data-view="hedging">
       <figcaption>Seller’s final profit or loss, per share</figcaption>
@@ -67,6 +73,14 @@
       <button type="button" id="centre">Centre on the share price</button>
     </section>
 
+    <section data-view="portfolio">
+      <label for="book">Positions, one per line</label>
+      <textarea id="book" rows="11" spellcheck="false" aria-describedby="book-help"></textarea>
+      <p class="help" id="book-help">Type, style, strike, expiry, quantity, price. Write 30d for 30 days, and a minus sign for what you have sold. Shares need only a quantity. The positions shown are made up.</p>
+      <div class="fields" id="book-fields"></div>
+      <button type="button" id="sample-book">Restore the sample</button>
+    </section>
+
     <section data-view="hedging">
       <h2>What the market really does</h2>
       <div class="fields" id="hedging-fields"></div>
@@ -84,7 +98,7 @@
       <textarea id="chain" rows="12" spellcheck="false" aria-describedby="chain-help"></textarea>
       <p class="help" id="chain-help">Type, strike, expiry in years, price. Paste from a spreadsheet or a CSV file. The first line names the columns. Each expiry needs five strikes. The quotes shown are made up.</p>
       <div class="fields" id="quotes-fields"></div>
-      <button type="button" id="sample">Restore the sample</button>
+      <button type="button" id="sample-chain">Restore the sample</button>
     </section>
     <button type="button" id="reset" data-view="option strategy hedging methods smile">Reset every input</button>
   </form>
@@ -111,6 +125,21 @@
     <section data-view="strategy">
       <dl class="figures" id="figures-strategy"></dl>
       <p class="note">The chance of profit assumes the share price grows at the interest rate, less dividends, with the volatility above. That is the assumption behind the prices, not a forecast. Interest on the cost is ignored.</p>
+    </section>
+
+    <section data-view="portfolio">
+      <dl class="figures three" id="figures-portfolio"></dl>
+    </section>
+    <section data-view="portfolio">
+      <h2>Where a profit or loss comes from</h2>
+      <p id="causes-text"></p>
+      <ol class="bars causes" id="causes"></ol>
+      <p class="note">The Greeks describe small changes. What they leave out grows with the size of the move.</p>
+    </section>
+    <section data-view="portfolio">
+      <h2>Line by line</h2>
+      <div class="scroll"><table id="holdings"></table></div>
+      <p class="note" id="holdings-note"></p>
     </section>
 
     <section data-view="hedging">

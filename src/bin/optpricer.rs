@@ -5,6 +5,7 @@ use options_pricer::asian::{Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::finite_difference::{self, CashDividend, Grid};
 use options_pricer::hedging::{self, HedgePlan};
+use options_pricer::portfolio::{self, Book, Change, Entry, Holding};
 use options_pricer::strategy::{Instrument, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::tree::{self, TreeKind};
@@ -39,6 +40,13 @@ COMMANDS
   hedge     Sell an option and delta-hedge it in discrete steps
                                         [--rebalances 63] [--cost 0.1%]
                                         [--realised-vol <vol>] [--drift <rate>]
+  book      Value, Greeks and risk of a whole book from a CSV of positions
+                                        --file <type,style,strike,expiry,
+                                                quantity,price>
+                                        [--days 7] [--confidence 99%]
+  explain   Why a book gained or lost between two moments
+                                        --file <before> --later-file <after>
+                                        --later-spot <spot> [--later-rate <rate>]
   surface   Volatility surface from a CSV of quotes, with arbitrage checks
                                         --file <type,strike,expiry,price>
   smile     Volatilities from a CSV of quotes, with a Heston fit
@@ -555,9 +563,12 @@ fn cmd_hedge(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
+fn read_file(path: &str) -> CliResult<String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
 fn read_quotes(path: &str) -> CliResult<Vec<chain::Quote>> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    chain::parse_csv(&text).map_err(|e| format!("{path}: {e}"))
+    chain::parse_csv(&read_file(path)?).map_err(|e| format!("{path}: {e}"))
 }
 
 fn cmd_surface(mut a: Args) -> CliResult<String> {
@@ -683,6 +694,212 @@ fn cmd_smile(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
+/// Reads a positions file and finds the volatility behind each price. Also
+/// gives the lines whose price no volatility explains.
+fn read_book(path: &str, m: Market) -> CliResult<(Book, Vec<Entry>, Vec<usize>)> {
+    let entries = portfolio::parse_csv(&read_file(path)?).map_err(|e| format!("{path}: {e}"))?;
+    if entries.is_empty() {
+        return Err(format!("{path}: there are no positions"));
+    }
+    let (book, borrowed) = Book::from_prices(m, &entries).map_err(|e| format!("{path}: {e}"))?;
+    Ok((book, entries, borrowed))
+}
+
+/// Every line of a book with its value and Greeks, and their totals.
+fn book_table(
+    book: &Book,
+    entries: &[Entry],
+    borrowed: &[usize],
+) -> options_pricer::Result<String> {
+    let mut out = format!(
+        "{:<24}{:>9}{:>9}{:>8}{:>11}{:>9}{:>9}{:>9}{:>11}\n",
+        "holding", "quantity", "price", "vol", "value", "delta", "gamma", "vega/pt", "theta/day"
+    );
+    let figures = |value: f64, g: &Greeks| {
+        format!(
+            "{value:>11.2}{:>9.2}{:>9.2}{:>9.2}{:>11.2}\n",
+            g.delta,
+            g.gamma,
+            g.vega / 100.0,
+            g.theta / 365.0
+        )
+    };
+    for (i, (p, e)) in book.positions.iter().zip(entries).enumerate() {
+        let (name, price, vol) = match p.holding {
+            Holding::Share => ("share".into(), book.market.spot, String::new()),
+            Holding::Option {
+                contract: o,
+                style,
+                vol,
+            } => {
+                let name = format!("{style:?} {:?} {}", o.kind, o.strike).to_lowercase();
+                let mark = if borrowed.contains(&i) { '*' } else { '%' };
+                (
+                    format!("{name} {:.0}d", 365.0 * o.expiry),
+                    e.price,
+                    format!("{:.1}{mark}", 100.0 * vol),
+                )
+            }
+        };
+        let _ = write!(out, "{name:<24}{:>9}{price:>9.2}{vol:>8}", p.quantity);
+        out += &figures(p.value(&book.market)?, &p.greeks(&book.market)?);
+    }
+    let _ = write!(out, "{:<50}", "total");
+    out += &figures(book.value()?, &book.greeks()?);
+    if !borrowed.is_empty() {
+        out +=
+            "* No volatility explains this price. The line uses that of its nearest neighbour.\n";
+    }
+    Ok(out)
+}
+
+/// Profit for a grid of spots and volatilities.
+fn stress_table(book: &Book, years: f64) -> options_pricer::Result<String> {
+    let moves = [-0.2, -0.1, -0.05, 0.0, 0.05, 0.1, 0.2];
+    let spots = moves.map(|change| book.market.spot * (1.0 + change));
+    let names = moves.map(|change| format!("{:>10}", format!("{:+.0}%", 100.0 * change)));
+    let mut out = format!("     {}\n", names.concat());
+    let now = book.value()?;
+    for vol in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+        let later = book.after(&Change {
+            vol,
+            years,
+            ..Change::default()
+        });
+        let _ = write!(out, "x{vol:.2}");
+        for value in later.values_at(&spots)? {
+            let _ = write!(out, "{:>10.0}", value - now);
+        }
+        out += "\n";
+    }
+    Ok(out)
+}
+
+fn cmd_book(mut a: Args) -> CliResult<String> {
+    let m = a.market()?;
+    let path = a.required("file")?;
+    let days = a.number_or("days", 7.0)?;
+    let confidence = a.number_or("confidence", 0.99)?;
+    let vol = a
+        .values
+        .contains_key("vol")
+        .then(|| a.number("vol"))
+        .transpose()?;
+    a.finish()?;
+    let (book, entries, borrowed) = read_book(&path, m)?;
+    let mut out = book_table(&book, &entries, &borrowed).map_err(say)?;
+    let delta = book.greeks().map_err(say)?.delta;
+    if delta.abs() >= 0.5 {
+        let trade = if delta > 0.0 { "Selling" } else { "Buying" };
+        let _ = writeln!(
+            out,
+            "{trade} {:.0} shares would protect the book from small moves.",
+            delta.abs()
+        );
+    }
+
+    let years = days / 365.0;
+    let _ = writeln!(
+        out,
+        "\nProfit after {} if the spot (across) and every volatility (down) change",
+        in_days(years)
+    );
+    out += &stress_table(&book, years).map_err(say)?;
+
+    let vol = match vol {
+        Some(vol) => vol,
+        None => book
+            .average_vol()
+            .map_err(say)?
+            .ok_or("--vol is required for a book without options")?,
+    };
+    let risk = book.tail_risk(vol, years, 1.0 - confidence).map_err(say)?;
+    let usual = (1e6 * confidence).round() / 1e4;
+    let _ = write!(
+        out,
+        "\nValue at risk        {:>10.2}  {usual}% of {days}-day periods lose less than this\n\
+         Expected shortfall   {:>10.2}  the average loss in the others\n\
+         The spot is assumed to move at random with {:.1}% volatility. Real markets fall hard more often.\n",
+        risk.value_at_risk,
+        risk.expected_shortfall,
+        100.0 * vol
+    );
+    Ok(out)
+}
+
+fn in_days(years: f64) -> String {
+    let days = (365e3 * years).round() / 1e3;
+    format!("{days} day{}", if days == 1.0 { "" } else { "s" })
+}
+
+fn cmd_explain(mut a: Args) -> CliResult<String> {
+    let m = a.market()?;
+    let (path, later_path) = (a.required("file")?, a.required("later-file")?);
+    let later = Market {
+        spot: a.number("later-spot")?,
+        rate: a.number_or("later-rate", m.rate)?,
+        ..m
+    };
+    a.finish()?;
+    let (before, _, _) = read_book(&path, m)?;
+    let (after, _, _) = read_book(&later_path, later)?;
+    let e = before.explain(&after).map_err(say)?;
+    let value = before.value().map_err(say)?;
+    let vol = |book: &Book| -> CliResult<String> {
+        let vol = book.average_vol().map_err(say)?;
+        Ok(vol.map_or("none".into(), |v| format!("{:.1}%", 100.0 * v)))
+    };
+    // How much closer the first option has come to its expiry.
+    let expiry = |book: &Book| {
+        book.positions.iter().find_map(|p| match p.holding {
+            Holding::Share => None,
+            Holding::Option { contract, .. } => Some(contract.expiry),
+        })
+    };
+    let passed = expiry(&before)
+        .zip(expiry(&after))
+        .map_or("unknown".into(), |(a, b)| in_days(a - b));
+
+    let p = e.parts;
+    let mut out = String::new();
+    for (name, amount, cause) in [
+        ("Value before", value, String::new()),
+        ("Value after", value + e.change, String::new()),
+        ("Change", e.change, String::new()),
+        (
+            "  delta",
+            p.delta,
+            format!("spot {} to {}", m.spot, later.spot),
+        ),
+        ("  gamma", p.gamma, "delta changing on the way".into()),
+        (
+            "  vega",
+            p.vega,
+            format!("average volatility {} to {}", vol(&before)?, vol(&after)?),
+        ),
+        ("  theta", p.theta, format!("{passed} passing")),
+        (
+            "  rho",
+            p.rho,
+            format!("rate {}% to {}%", 100.0 * m.rate, 100.0 * later.rate),
+        ),
+        (
+            "  vanna, volga, charm",
+            p.vanna + p.volga + p.charm,
+            "several of these at once".into(),
+        ),
+        (
+            "  unexplained",
+            e.unexplained(),
+            "what the Greeks leave out".into(),
+        ),
+    ] {
+        let line = format!("{name:<22}{amount:>12.2}  {cause}");
+        let _ = writeln!(out, "{}", line.trim_end());
+    }
+    Ok(out)
+}
+
 fn run(raw: &[String]) -> CliResult<String> {
     let Some((command, rest)) = raw.split_first() else {
         return Ok(HELP.into());
@@ -704,6 +921,8 @@ fn run(raw: &[String]) -> CliResult<String> {
         "heston" => cmd_heston,
         "strategy" => cmd_strategy,
         "hedge" => cmd_hedge,
+        "book" => cmd_book,
+        "explain" => cmd_explain,
         "surface" => cmd_surface,
         "smile" => cmd_smile,
         other => return Err(format!("unknown command `{other}`; try `optpricer help`")),

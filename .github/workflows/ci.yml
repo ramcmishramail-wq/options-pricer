@@ -29,7 +29,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           mkdir site
-          cd web && cp index.html style.css app.js chart.js pricer.js options_pricer.wasm sample_chain.csv ../site
+          cd web && cp index.html style.css app.js chart.js pricer.js options_pricer.wasm sample_*.csv ../site
       - uses: actions/upload-pages-artifact@v4
         if: github.ref == 'refs/heads/main'
         with:

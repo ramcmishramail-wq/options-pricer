@@ -139,6 +139,31 @@ test("the sample quotes give a clean surface", async () => {
   close(vol, quotes[5 * 5 + 4], 2e-3, `volatility at ${strike}`);
 });
 
+test("a book is priced, stressed and explained", async () => {
+  pricer.write_text(await file("sample_book.csv").then(String));
+  const book = pricer.read_book(100, 0.04, 0.01);
+  assert.equal(book.length, 8 * 13);
+  // The first line is 250 shares, and no volatility had to be borrowed.
+  assert.deepEqual(book.slice(0, 10), [2, 0, 0, 0, 250, 100, 0, 0, 25_000, 250]);
+  assert.ok(book.every((v, i) => i % 13 !== 7 || v === 0));
+
+  const week = 7 / 365;
+  const row = pricer.book_profits(1.25, week, 0.8, 1.2, 9);
+  const [change, ...parts] = pricer.book_explained(0.9, 1.25, week);
+  close(row[2], change, 1e-9, "the same scenario");
+  close(
+    parts.reduce((sum, part) => sum + part, 0),
+    change,
+    1e-9,
+    "the parts",
+  );
+  close(pricer.book_profits(1, 0, 1, 1, 1)[0], 0, 1e-9, "no change");
+
+  const [vol, loss, average] = pricer.book_risk(week, 0.01);
+  close(vol, 0.216, 1e-3, "average volatility");
+  assert.ok(loss > 3000 && average > loss && average < 5000);
+});
+
 test("refused inputs explain themselves", () => {
   const refuses = (call, message) =>
     assert.throws(call, (e) => e instanceof PricingError && message.test(e.message));
@@ -153,10 +178,13 @@ test("refused inputs explain themselves", () => {
   refuses(() => pricer.read_chain(100, 0, 0), /line 2: strike `ten`/);
   refuses(() => pricer.fit_chain(100, 0, 0), /line 2/);
   refuses(() => pricer.surface_arbitrage(), /no volatility surface/);
+  refuses(() => pricer.read_book(100, 0, 0), /the header must be type,style/);
+  refuses(() => pricer.book_risk(1, 0.01), /no book/);
 });
 
 const VIEWS = {
   option: /This American put is worth 7\.32/,
+  portfolio: /A bad week costs this book 3,\d{3} or more/,
   strategy: /This iron condor makes money between 90\.72 and 109\.28/,
   hedging: /Hedged daily, 9 results in 10 fall between .1\.\d\d and 0\.\d\d/,
   smile: /Low strikes carry 25% volatility, high strikes 14%/,

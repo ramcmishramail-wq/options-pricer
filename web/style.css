@@ -271,8 +271,99 @@ th {
   font-weight: 500;
   color: var(--ink);
 }
+#holdings {
+  font-size: 14px;
+}
+#holdings :is(th, td) {
+  padding-right: 14px;
+}
+#holdings th:first-child {
+  text-align: left;
+}
+#holdings tr:last-child > * {
+  border-top-color: var(--ink);
+}
+.scroll + .note,
+.bars + .note {
+  margin-top: 12px;
+}
 .stale {
   opacity: 0.35;
+}
+.gain {
+  --tone: var(--gain);
+}
+.loss {
+  --tone: var(--loss);
+}
+
+/* The stress test */
+figure:has(.heat) {
+  container-type: inline-size;
+}
+.heat {
+  width: 100%;
+  margin-block: 8px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 2px;
+}
+.heat th,
+.heat td {
+  padding: 0;
+  border: 0;
+  text-align: center;
+}
+.heat th {
+  height: 32px;
+  font-weight: 400;
+  font-size: 14px;
+  color: var(--soft);
+}
+.heat tr > :first-child {
+  width: 4.6em;
+  padding-right: 8px;
+  text-align: right;
+}
+.heat label {
+  display: grid;
+  place-items: center;
+  height: 52px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tone) var(--size, 0%), var(--grey-wash));
+  font-size: 15px;
+  cursor: pointer;
+}
+.heat label:hover {
+  box-shadow: inset 0 0 0 1px var(--soft);
+}
+.heat label:has(:checked) {
+  box-shadow: inset 0 0 0 2px var(--ink);
+  font-weight: 600;
+}
+.heat label:has(:focus-visible) {
+  outline: 3px solid var(--gain);
+  outline-offset: 1px;
+}
+.heat input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+@container (max-width: 640px) {
+  .heat tr > :nth-child(2n + 3) {
+    display: none;
+  }
+}
+@container (max-width: 400px) {
+  .heat :is(th, label) {
+    font-size: 13px;
+    letter-spacing: -0.03em;
+  }
+  .heat tr > :first-child {
+    width: 4.2em;
+    padding-right: 6px;
+  }
 }
 .panels {
   display: grid;
@@ -437,6 +528,7 @@ textarea {
     Menlo,
     Consolas,
     monospace;
+  white-space: pre;
   resize: vertical;
 }
 
@@ -449,6 +541,9 @@ textarea {
 .figures div {
   padding: 14px 0 20px;
   border-top: 1px solid var(--ink);
+}
+.figures.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .figures dt {
   font-weight: 500;
@@ -486,6 +581,13 @@ textarea {
   height: 16px;
   border-radius: 0 4px 4px 0;
   background: var(--gain);
+}
+.causes li {
+  grid-template-columns: 13em minmax(0, 1fr) 6em;
+}
+.causes i {
+  border-radius: 0;
+  background: var(--tone);
 }
 .bars span:last-child {
   text-align: right;
@@ -589,7 +691,8 @@ footer p {
   .columns {
     grid-template-columns: minmax(0, 1fr);
   }
-  .figures {
+  .figures,
+  .figures.three {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0 20px;
   }

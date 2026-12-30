@@ -21,6 +21,7 @@ It also has:
 - **Implied volatility:** for European and American options. Quotes that no volatility can explain are refused with the allowed range.
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
 - **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility.
+- **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
 - **Hedging simulator:** the profit and loss of a delta hedge that is adjusted only now and then, with trading costs and a volatility you did not expect.
 
 The maths behind each method, and why it was chosen, is in [docs/methods.md](docs/methods.md).
@@ -103,7 +104,7 @@ Volatility recovered from the price: 25.00%
 
 ![The page showing the profit and loss of an iron condor](docs/page.png)
 
-The page has six views: one option with its Greeks and exercise boundary, multi-leg strategies, a hedging simulator, the volatility smile, a surface fitted to quotes that you paste, and a race between the pricing methods.
+The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, a surface fitted to quotes that you paste, and a race between the pricing methods.
 
 Its source is in `web/`. To run it yourself, build it and open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
 
@@ -117,6 +118,56 @@ python3 -m http.server --directory web
 An American put is worth exercising once the spot falls far enough. The library first solves for that boundary. The price then follows from it in 0.2 ms, usually right to ten digits, while a tree with 1,001 steps takes four times as long and gets six.
 
 ![Spot price below which an American put should be exercised, by months left](docs/exercise-boundary.svg)
+
+## Risk of a whole book
+
+`optpricer book` reads a file of positions with their market prices. It finds the volatility behind each price, adds up the Greeks, and prices everything again for a range of market moves.
+
+```console
+$ optpricer book --file data/sample_book.csv --spot 100 --rate 4% --dividend 1%
+holding                  quantity    price     vol      value    delta    gamma  vega/pt  theta/day
+share                         250   100.00           25000.00   250.00     0.00     0.00       0.00
+american call 105 30d        -800     0.62   19.1%    -496.00  -165.06   -41.66   -65.39      22.12
+american call 110 91d        -600     0.78   17.7%    -468.00  -102.71   -17.21   -76.08       8.20
+european call 100 182d        400     6.55   20.8%    2620.00   226.70    10.65   110.41      -7.88
+american put 95 30d          -700     0.76   23.1%    -532.00   139.91   -29.73   -56.12      20.48
+american put 90 91d          -500     1.11   24.4%    -555.00    81.66   -10.18   -61.46       7.58
+american put 80 91d           900     0.25   27.8%     225.00   -37.85     5.83    40.31      -5.85
+european put 95 182d          300     3.38   22.3%    1014.00   -92.15     6.68    74.23      -3.68
+total                                                26808.00   300.49   -75.63   -34.10      40.98
+Selling 300 shares would protect the book from small moves.
+
+Profit after 7 days if the spot (across) and every volatility (down) change
+           -20%      -10%       -5%       +0%       +5%      +10%      +20%
+x0.50    -16508     -7041     -2761      -213      1231      -187     -6879
+x0.75    -15447     -6604     -2500       176      1038      -467     -6921
+x1.00    -14382     -5959     -2168       292       842      -655     -6918
+x1.25    -13272     -5232     -1806       320       655      -801     -6848
+x1.50    -12127     -4508     -1451       342       507      -905     -6723
+x2.00     -9941     -3197      -801       441       354      -991     -6364
+
+Value at risk           3350.13  99% of 7-day periods lose less than this
+Expected shortfall      4070.97  the average loss in the others
+The spot is assumed to move at random with 21.6% volatility. Real markets fall hard more often.
+```
+
+`optpricer explain` compares two such files and says where the difference came from. Here a day has passed, the spot has fallen from 100 to 97 and volatility has risen:
+
+```console
+$ optpricer explain --file data/sample_book.csv --later-file data/sample_book_later.csv --spot 100 --later-spot 97 --rate 4% --dividend 1%
+Value before              26808.00
+Value after               25507.00
+Change                    -1301.00
+  delta                    -901.48  spot 100 to 97
+  gamma                    -340.32  delta changing on the way
+  vega                     -187.20  average volatility 21.6% to 23.5%
+  theta                      40.98  1 day passing
+  rho                         0.00  rate 4% to 4%
+  vanna, volga, charm        61.85  several of these at once
+  unexplained                25.18  what the Greeks leave out
+```
+
+The positions are made up. Their prices come from [`examples/sample_book.rs`](examples/sample_book.rs).
 
 ## Volatility smile
 
@@ -149,6 +200,7 @@ cargo test
 
 - Interest rates are constant. Volatility is too, except in the Heston and local-volatility models.
 - Dated cash dividends work only with the finite-difference solver. The other methods take a continuous yield.
+- A book holds options on one underlying. Its value at risk assumes normally distributed returns, which have fewer large moves than real ones.
 - Closed-form barriers assume the barrier is watched continuously. A barrier checked once a day is worth a little more for a knock-out and less for a knock-in.
 - The simulated American price allows exercise only on the simulated dates (50 by default), so it sits slightly below the tree and the grid.
 - With a negative interest rate or dividend yield, an American option can have two exercise boundaries. Only the trees price those.
@@ -184,6 +236,7 @@ This is a learning and research project, not investment advice.
 - Longstaff and Schwartz (2001), *Valuing American options by simulation: a simple least-squares approach*
 - McDonald and Schroder (1998), *A parity result for American options*
 - Reiner and Rubinstein (1991), *Breaking down the barriers*
+- Rockafellar and Uryasev (2000), *Optimization of conditional value-at-risk*
 
 ## License
 

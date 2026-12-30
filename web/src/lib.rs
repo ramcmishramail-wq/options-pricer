@@ -9,6 +9,7 @@
 use options_pricer::american::{self, American};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
+use options_pricer::portfolio::{self, Book, Change, Holding};
 use options_pricer::strategy::Strategy;
 use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::tree::{self, TreeKind};
@@ -27,6 +28,8 @@ thread_local! {
     static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     /// Fitted by [`fit_chain`] and read by the functions after it.
     static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
+    /// Read by [`read_book`] and used by the functions after it.
+    static BOOK: RefCell<Option<Book>> = const { RefCell::new(None) };
 }
 
 /// Makes room for `len` bytes of text and returns where to write them.
@@ -503,9 +506,118 @@ pub extern "C" fn convergence(
     })
 }
 
+fn input_text() -> String {
+    INPUT.with(|i| String::from_utf8_lossy(&i.borrow()).into_owned())
+}
+
+/// Reads the positions written to [`input_ptr`] and keeps the book. Gives, for
+/// each line: 0 for a call, 1 for a put or 2 for shares; 1 if it is American;
+/// strike, expiry, quantity, price and volatility; 1 if that volatility is
+/// borrowed from a neighbour; and value, delta, gamma, vega and theta.
+#[no_mangle]
+pub extern "C" fn read_book(spot: f64, rate: f64, dividend: f64) -> i32 {
+    reply(|| {
+        BOOK.with(|b| *b.borrow_mut() = None);
+        let m = Market::new(spot, rate, dividend, 0.0);
+        let entries = portfolio::parse_csv(&input_text())?;
+        let (book, borrowed) = Book::from_prices(m, &entries)?;
+        let mut out = Vec::new();
+        for (i, (p, e)) in book.positions.iter().zip(&entries).enumerate() {
+            out.extend(match p.holding {
+                Holding::Share => [2.0, 0.0, 0.0, 0.0, p.quantity, spot, 0.0],
+                Holding::Option {
+                    contract: o,
+                    style,
+                    vol,
+                } => [
+                    f64::from(u8::from(o.kind == OptionKind::Put)),
+                    f64::from(u8::from(style == Style::American)),
+                    o.strike,
+                    o.expiry,
+                    p.quantity,
+                    e.price,
+                    vol,
+                ],
+            });
+            let g = p.greeks(&m)?;
+            let guess = f64::from(u8::from(borrowed.contains(&i)));
+            out.extend([guess, p.value(&m)?, g.delta, g.gamma, g.vega, g.theta]);
+        }
+        BOOK.with(|b| *b.borrow_mut() = Some(book));
+        Ok(out)
+    })
+}
+
+fn with_book(calculate: impl FnOnce(&Book) -> Answer<Vec<f64>>) -> i32 {
+    reply(|| {
+        BOOK.with(|b| match b.borrow().as_ref() {
+            Some(book) => calculate(book),
+            None => Err("there is no book yet".into()),
+        })
+    })
+}
+
+/// Profit of the book after `years`, with every volatility multiplied by `vol`,
+/// for `count` changes of the spot from `low` to `high`. They are multiples as
+/// well, so 0.9 is a fall of 10%.
+#[no_mangle]
+pub extern "C" fn book_profits(vol: f64, years: f64, low: f64, high: f64, count: i32) -> i32 {
+    with_book(|book| {
+        let later = book.after(&Change {
+            vol,
+            years,
+            ..Change::default()
+        });
+        let spots: Vec<f64> = spread(low, high, count)
+            .map(|change| change * book.market.spot)
+            .collect();
+        let now = book.value()?;
+        let values = later.values_at(&spots)?;
+        Ok(values.iter().map(|value| value - now).collect())
+    })
+}
+
+/// The average volatility of the options, and with it the loss over `years` that
+/// only the worst cases exceed and the average loss in those. Empty if the book
+/// has no options.
+#[no_mangle]
+pub extern "C" fn book_risk(years: f64, chance: f64) -> i32 {
+    with_book(|book| {
+        let Some(vol) = book.average_vol()? else {
+            return Ok(Vec::new());
+        };
+        let risk = book.tail_risk(vol, years, chance)?;
+        Ok(vec![vol, risk.value_at_risk, risk.expected_shortfall])
+    })
+}
+
+/// Profit after a change, and how much of it comes from delta, gamma, vega,
+/// theta, the other three Greeks together, and none of them.
+#[no_mangle]
+pub extern "C" fn book_explained(spot: f64, vol: f64, years: f64) -> i32 {
+    with_book(|book| {
+        let later = book.after(&Change {
+            spot,
+            vol,
+            years,
+            ..Change::default()
+        });
+        let e = book.explain(&later)?;
+        let p = e.parts;
+        Ok(vec![
+            e.change,
+            p.delta,
+            p.gamma,
+            p.vega,
+            p.theta,
+            p.vanna + p.volga + p.charm,
+            e.unexplained(),
+        ])
+    })
+}
+
 fn read_input() -> Answer<Vec<chain::Quote>> {
-    let text = INPUT.with(|i| String::from_utf8_lossy(&i.borrow()).into_owned());
-    Ok(chain::parse_csv(&text)?)
+    Ok(chain::parse_csv(&input_text())?)
 }
 
 /// Reads the option chain written to [`input_ptr`]. Gives, for each quote, 1 for

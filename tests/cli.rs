@@ -92,6 +92,34 @@ fn sample_chain_is_fitted() {
 }
 
 #[test]
+fn a_book_is_valued_and_its_change_explained() {
+    let market = "--file data/sample_book.csv --spot 100 --rate 4% --dividend 1%";
+    let out = ok(&format!("book {market} --days 5 --confidence 97.5%"));
+    for expected in [
+        "american put 95 30d",
+        "Selling",
+        "after 5 days",
+        "97.5% of 5-day periods",
+    ] {
+        assert!(out.contains(expected), "no `{expected}` in {out}");
+    }
+    let out = ok(&format!(
+        "explain {market} --later-file data/sample_book_later.csv --later-spot 97"
+    ));
+    let amount = |name: &str| -> f64 {
+        let line = out.lines().find(|l| l.trim().starts_with(name)).unwrap();
+        let rest = line.trim().strip_prefix(name).unwrap();
+        rest.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    assert!(amount("delta") < 0.0 && amount("gamma") < 0.0 && amount("theta") > 0.0);
+    assert!(amount("unexplained").abs() < 0.05 * amount("Change").abs());
+    fails(
+        "book --file data/sample_chain.csv --spot 100",
+        "the header must be type,style,strike,expiry,quantity,price",
+    );
+}
+
+#[test]
 fn mistakes_are_explained() {
     fails("frobnicate", "unknown command");
     fails("price --spot 100", "--vol is required");

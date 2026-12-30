@@ -31,6 +31,12 @@ const DEFAULTS = {
   kappa: 2,
   xi: 60,
   rho: -70,
+  book: null,
+  bookSpot: 100,
+  bookRate: 4,
+  bookDividend: 1,
+  bookDays: 7,
+  cell: 20,
   chain: null,
   chainSpot: 100,
   chainRate: 4,
@@ -41,7 +47,7 @@ const DEFAULTS = {
 const state = { ...DEFAULTS };
 let view = "option";
 let pricer;
-let sample;
+const samples = {}; // the text shown in each box until someone types there
 
 const POSITIONS = [
   {
@@ -81,6 +87,18 @@ const POSITIONS = [
     text: "Own the share and sell a call above its price. The premium is income, but the upside is capped.",
   },
 ];
+
+// The rows and columns of the stress test: what volatility is multiplied by, and
+// the change in the share price in percent.
+const SWINGS = [
+  [2, "doubles", "volatility doubles"],
+  [1.5, "+50%", "volatility rises by half"],
+  [1.25, "+25%", "volatility rises by a quarter"],
+  [1, "as now", "volatility stays the same"],
+  [0.75, "\u221225%", "volatility falls by a quarter"],
+  [0.5, "halves", "volatility halves"],
+];
+const MOVES = [-20, -15, -10, -5, 0, 5, 10, 15, 20];
 
 // Days between adjustments of the hedge.
 const EVERY = {
@@ -200,6 +218,10 @@ const FIELDS = {
     slide: [-99, 99, 1],
     help: "Tilts the curves. Below zero, falling prices bring more volatility.",
   },
+  bookSpot: { ...price, slide: null, label: "Share price" },
+  bookRate: { ...percentage, label: "Interest rate" },
+  bookDividend: { ...percentage, label: "Dividend yield" },
+  bookDays: { label: "Days ahead", low: 1, high: 365, slide: [1, 60, 1] },
   chainSpot: { ...price, slide: null, label: "Share price" },
   chainRate: { ...percentage, label: "Interest rate" },
   chainDividend: { ...percentage, label: "Dividend yield" },
@@ -248,6 +270,23 @@ function addChoices(place, name, options) {
   }
 }
 
+/** The stress test is a table of radio buttons, so arrow keys move through it. */
+function addGrid() {
+  const sign = (move) => (move > 0 ? "+" : move < 0 ? "\u2212" : "");
+  const heads = MOVES.map((move) =>
+    element("th", { scope: "col" }, `${sign(move)}${Math.abs(move)}%`),
+  );
+  const lines = SWINGS.map(([, name], row) => {
+    const cells = MOVES.map((_, column) => {
+      const value = row * MOVES.length + column;
+      const input = element("input", { type: "radio", name: "cell", value, id: `cell-${value}` });
+      return element("td", {}, element("label", {}, input, " "));
+    });
+    return element("tr", {}, element("th", { scope: "row" }, name), ...cells);
+  });
+  $("grid").append(element("tr", {}, element("td"), ...heads), ...lines);
+}
+
 /** Shows the state in every input, except the one being typed in. */
 function showInputs() {
   for (const [key, field] of Object.entries(FIELDS)) {
@@ -269,11 +308,11 @@ function showInputs() {
       slider.setAttribute("aria-label", `${text} slider`);
     }
   }
-  for (const name of ["put", "american", "position", "every"]) {
+  for (const name of ["put", "american", "position", "every", "cell"]) {
     $(`${name}-${state[name]}`).checked = true;
   }
-  if (document.activeElement !== $("chain")) {
-    $("chain").value = state.chain ?? sample;
+  for (const [box, sample] of Object.entries(samples)) {
+    if (document.activeElement !== $(box)) $(box).value = state[box] ?? sample;
   }
 }
 
@@ -300,8 +339,8 @@ function onInput({ target }) {
       state.base = value;
       state.market = null;
     }
-  } else if (key === "chain") {
-    state.chain = target.value;
+  } else if (key in samples) {
+    state[key] = target.value;
   } else if (target.name in state) {
     const { value } = target;
     state[target.name] = target.name === "every" ? value : Number(value);
@@ -359,6 +398,13 @@ function duration(years) {
     return months % 12 ? plural(months, "month") : plural(months / 12, "year");
   }
   return plural(Math.max(1, Math.round(365 * years)), "day");
+}
+
+/** The text of a box, with the separators that spreadsheets use made commas. */
+function typed(box) {
+  const text = state[box] ?? samples[box];
+  if (!text.trim()) throw new PricingError("the box is empty");
+  return text.replace(/[;\t]/g, ",");
 }
 
 /** Splits a flat array into rows. */
@@ -685,6 +731,159 @@ function showStrategy() {
   ]);
 }
 
+let bookKey; // what the library's current book was read from
+let book;
+
+/** Reads the positions, unless nothing changed since the last time. */
+function readBook() {
+  const market = [read("bookSpot"), read("bookRate") / 100, read("bookDividend") / 100];
+  const text = typed("book");
+  const key = [text, ...market].join();
+  if (key === bookKey) return;
+  bookKey = null;
+  pricer.write_text(text);
+  book = rows(pricer.read_book(...market), 13).map(
+    ([kind, american, strike, years, quantity, price, vol, borrowed, ...figures]) => ({
+      name:
+        kind === 2
+          ? "Shares"
+          : `${american ? "American" : "European"} ${kind ? "put" : "call"} ${strike}, ${duration(years)}`,
+      quantity,
+      price,
+      vol,
+      borrowed,
+      figures,
+    }),
+  );
+  bookKey = key;
+}
+
+/** An amount for a whole book, where cents matter only when it is small. */
+const amount = (value) => (Math.abs(value) >= 1000 ? decimals(value, 0) : money(value));
+
+function showPortfolio() {
+  readBook();
+  if (!book.length) throw new PricingError("there are no positions under the header");
+  const days = read("bookDays");
+  const years = days / 365;
+  const [vol, loss, average] = pricer.book_risk(years, 0.01);
+  if (vol === undefined) {
+    throw new PricingError(
+      "there is no option among the positions, so nothing shows how much the share moves",
+    );
+  }
+  const spell = { 1: "day", 7: "week" }[days] ?? plural(days, "day");
+  headline(
+    loss > 0
+      ? `A bad ${spell} costs this book ${amount(loss)} or more`
+      : `Even a bad ${spell} leaves this book ${amount(-loss)} ahead`,
+    `One ${{ 1: "day", 7: "week" }[days] ?? "such period"} in a hundred is that bad if the share price moves at random with ${percent(vol)} volatility. Real markets fall hard more often.`,
+  );
+
+  $("grid-name").textContent =
+    `Profit in ${plural(days, "day")}, if the share price (across) and volatility (down) change`;
+  const [least, most] = [MOVES[0], MOVES.at(-1)].map((move) => 1 + move / 100);
+  const profits = SWINGS.flatMap(([swing]) =>
+    pricer.book_profits(swing, years, least, most, MOVES.length),
+  );
+  const top = Math.max(...profits.map(Math.abs)) || 1;
+  const digits = top >= 100 ? 0 : top >= 10 ? 1 : 2;
+  const large = { notation: "compact", maximumSignificantDigits: 3 };
+  profits.forEach((profit, i) => {
+    const cell = $(`cell-${i}`).parentElement;
+    cell.lastChild.data =
+      top < 1e5
+        ? decimals(profit, digits)
+        : profit.toLocaleString(undefined, large).replace("-", "\u2212");
+    cell.className = profit < 0 ? "loss" : "gain";
+    cell.style.setProperty("--size", `${55 * Math.sqrt(Math.abs(profit) / top)}%`);
+  });
+
+  const totals = [0, 1, 2, 3, 4].map((i) =>
+    book.reduce((sum, { figures }) => sum + figures[i], 0),
+  );
+  const [value, delta, gamma, vega, theta] = totals;
+  const trade =
+    Math.abs(delta) < 1.5
+      ? ""
+      : `. ${delta > 0 ? "Selling" : "Buying"} ${decimals(Math.abs(delta), 0)} shares cancels it`;
+  figures("figures-portfolio", [
+    ["Value", amount(value), "What the positions are worth now"],
+    [
+      `The worst ${{ 1: "days", 7: "weeks" }[days] ?? "cases"}`,
+      amount(-average),
+      "The average of the worst one in a hundred",
+    ],
+    ["Delta", amount(delta), `${change(delta)} if the share price rises by 1${trade}`],
+    ["Gamma", precise(gamma), "How much delta changes if the share price rises by 1"],
+    ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
+    ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
+  ]);
+
+  const [swing, , words] = SWINGS[Math.floor(state.cell / MOVES.length)];
+  const move = MOVES[state.cell % MOVES.length];
+  const [total, ...parts] = pricer.book_explained(1 + move / 100, swing, years);
+  const price = move
+    ? `the share price ${move > 0 ? "rises" : "falls"} by ${Math.abs(move)}%`
+    : "the share price stays the same";
+  $("causes-text").textContent =
+    `If ${price} and ${words} within ${plural(days, "day")}, the book ${total < 0 ? "loses" : "gains"} ${amount(Math.abs(total))}.`;
+  let sum = 0;
+  const causes = [
+    "Share price (delta)",
+    "Size of the move (gamma)",
+    "Volatility (vega)",
+    "Time (theta)",
+    "Combined effects",
+    "Not explained",
+  ].map((name, i) => ({ name, part: parts[i], from: sum, to: (sum += parts[i]) }));
+  causes.push({ name: "Total", part: total, from: 0, to: total });
+  const ends = causes.map(({ to }) => to);
+  const [low, high] = [Math.min(0, ...ends), Math.max(0, ...ends)];
+  const at = (x) => (100 * (x - low)) / (high - low || 1);
+  $("causes").replaceChildren(
+    ...causes.map(({ name, part, from, to }) => {
+      const [left, right] = [from, to].sort((a, b) => a - b).map(at);
+      const style = `margin-left:${left}%;width:${right - left}%`;
+      return element(
+        "li",
+        { "aria-current": name === "Total" ? "true" : null },
+        element("span", {}, name),
+        element("i", { style, class: part < 0 ? "loss" : "gain" }),
+        element("span", {}, amount(part)),
+      );
+    }),
+  );
+
+  const line = (name, cells) =>
+    element("tr", {}, element("th", {}, name), ...cells.map((c) => element("td", {}, c)));
+  const units = [1, 1, 1, 100, 365];
+  const numbers = (figures) => figures.map((v, i) => decimals(v / units[i], i ? 2 : 0));
+  $("holdings").replaceChildren(
+    element(
+      "tr",
+      {},
+      ...["", "Quantity", "Price", "Volatility", "Value", "Delta", "Gamma", "Vega", "Theta"].map(
+        (name) => element("th", {}, name),
+      ),
+    ),
+    ...book.map(({ name, quantity, price, vol, borrowed, figures }) =>
+      line(name, [
+        decimals(quantity),
+        money(price),
+        vol ? percent(vol) + (borrowed ? "*" : "") : "",
+        ...numbers(figures),
+      ]),
+    ),
+    line("Total", ["", "", "", ...numbers(totals)]),
+  );
+  $("holdings-note").textContent =
+    "Vega is per point of volatility, and theta is per day." +
+    (book.some((p) => p.borrowed)
+      ? " * No volatility explains this price, so the line borrows the volatility of its nearest neighbour."
+      : "");
+}
+
 /** Runs the hedging experiment, with fewer paths when there is more to do. */
 function hedge(every, effort) {
   const { put, spot, strike, years, vol, rate, dividend } = contract();
@@ -905,7 +1104,7 @@ function showDensity(model, vol) {
 function showQuotes() {
   const spot = read("chainSpot");
   const [rate, dividend] = [read("chainRate") / 100, read("chainDividend") / 100];
-  pricer.write_text((state.chain ?? sample).replace(/[;\t]/g, ","));
+  pricer.write_text(typed("chain"));
   const quotes = rows(pricer.read_chain(spot, rate, dividend), 5).map(
     ([put, strike, years, price, vol]) => ({ put, strike, years, price, vol }),
   );
@@ -1123,6 +1322,7 @@ function showConvergence(inputs) {
 const SHOW = {
   option: showOption,
   strategy: showStrategy,
+  portfolio: showPortfolio,
   hedging: showHedging,
   smile: showSmile,
   quotes: showQuotes,
@@ -1162,7 +1362,9 @@ async function update() {
   } catch (error) {
     $("main").classList.add("broken");
     headline(
-      view === "quotes" ? "Those quotes can’t be read" : "That can’t be priced",
+      { quotes: "Those quotes can’t be read", portfolio: "That book can’t be read" }[
+        view
+      ] ?? "That can’t be priced",
       sentence(error.message),
     );
     refusal(error);
@@ -1207,19 +1409,25 @@ function restore() {
     if (value === null ? DEFAULTS[key] === null : fits) state[key] = value;
   }
   if (saved.every in EVERY) state.every = saved.every;
-  if (typeof saved.chain === "string") state.chain = saved.chain;
-  if (!POSITIONS[state.position]) state.position = DEFAULTS.position;
+  for (const box of Object.keys(samples)) {
+    if (typeof saved[box] === "string") state[box] = saved[box];
+  }
+  for (const name of ["position", "cell"]) {
+    if (!$(`${name}-${state[name]}`)) state[name] = DEFAULTS[name];
+  }
 }
 
 async function start() {
-  const files = ["options_pricer.wasm", "sample_chain.csv"].map(async (name) => {
+  const names = ["options_pricer.wasm", "sample_chain.csv", "sample_book.csv"];
+  const files = names.map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url));
     if (!response.ok) throw new Error(`${name}: ${response.status}`);
     return response;
   });
-  const [engine, quotes] = await Promise.all(files);
+  const [engine, quotes, positions] = await Promise.all(files);
   pricer = await loadPricer(await engine.arrayBuffer());
-  sample = (await quotes.text()).trim();
+  samples.chain = (await quotes.text()).trim();
+  samples.book = (await positions.text()).trim();
 
   addChoices("put", "put", [
     [0, "Call"],
@@ -1244,8 +1452,10 @@ async function start() {
   addFields("strikes", ["k0", "k1", "k2", "k3"]);
   addFields("hedging-fields", ["real", "cost"]);
   addFields("smile-fields", ["v0", "theta", "kappa", "xi", "rho"]);
+  addFields("book-fields", ["bookSpot", "bookRate", "bookDividend", "bookDays"]);
   addFields("quotes-fields", ["chainSpot", "chainRate", "chainDividend"]);
   addFields("gap-fields", ["gapStrike", "gapDays"]);
+  addGrid();
   for (const [name, values] of Object.entries(PRESETS)) {
     const button = element("button", { type: "button" }, name);
     button.addEventListener("click", () => {
@@ -1266,10 +1476,12 @@ async function start() {
       refresh();
     });
   onClick("centre", centre);
-  onClick("sample", () => {
-    const { chain, chainSpot, chainRate, chainDividend } = DEFAULTS;
-    Object.assign(state, { chain, chainSpot, chainRate, chainDividend });
-  });
+  for (const box of Object.keys(samples)) {
+    onClick(`sample-${box}`, () => {
+      const inputs = Object.entries(DEFAULTS).filter(([key]) => key.startsWith(box));
+      Object.assign(state, Object.fromEntries(inputs));
+    });
+  }
   onClick("reset", () => Object.assign(state, DEFAULTS));
   onClick("use-implied", () => {
     state.vol = Number($("use-implied").value);
