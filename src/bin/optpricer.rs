@@ -2,8 +2,10 @@
 
 use options_pricer::asian::{Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
-use options_pricer::finite_difference::{self, Grid};
+use options_pricer::finite_difference::{self, CashDividend, Grid};
+use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::strategy::{Instrument, Strategy};
+use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
     asian, black_scholes, chain, heston, implied_vol, monte_carlo, Greeks, HestonParams, Market,
@@ -22,6 +24,7 @@ USAGE
 
 COMMANDS
   price     Price one option            --method bs|lr|crr|fd|mc
+                                        --cash-dividends 0.25:1.50,0.75:1.50
   greeks    Sensitivities of a European option
   iv        Implied volatility          --price <quote>
   compare   Price one option with every method side by side
@@ -32,6 +35,11 @@ COMMANDS
   strategy  Multi-leg position          --name straddle|strangle|bull-call-spread|
                                         butterfly|iron-condor|covered-call
                                         --strikes 80,90,110,120
+  hedge     Sell an option and delta-hedge it in discrete steps
+                                        [--rebalances 63] [--cost 0.1%]
+                                        [--realised-vol <vol>] [--drift <rate>]
+  surface   Volatility surface from a CSV of quotes, with arbitrage checks
+                                        --file <type,strike,expiry,price>
   smile     Volatilities from a CSV of quotes, with a Heston fit
                                         --file <type,strike,expiry,price>
 
@@ -156,6 +164,23 @@ impl Args {
         })
     }
 
+    /// Dated dividends written as `years:amount,years:amount`.
+    fn cash_dividends(&mut self) -> CliResult<Vec<CashDividend>> {
+        let Some(text) = self.text("cash-dividends") else {
+            return Ok(Vec::new());
+        };
+        text.split(',')
+            .map(|item| {
+                let (time, amount) = item.split_once(':')?;
+                Some(CashDividend {
+                    time: parse_number(time)?,
+                    amount: parse_number(amount)?,
+                })
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| format!("--cash-dividends: `{text}` is not like 0.25:1.50,0.75:1.50"))
+    }
+
     fn style(&mut self) -> CliResult<Style> {
         match self.text("style").as_deref() {
             None | Some("european") => Ok(Style::European),
@@ -205,11 +230,16 @@ fn simulated(r: &McResult) -> String {
 
 fn cmd_price(mut a: Args) -> CliResult<String> {
     let (m, o, style) = (a.market_with_vol()?, a.option()?, a.style()?);
+    let dividends = a.cash_dividends()?;
     let default = match style {
+        _ if !dividends.is_empty() => "fd",
         Style::European => "bs",
         Style::American => "lr",
     };
     let method = a.text("method").unwrap_or_else(|| default.into());
+    if !dividends.is_empty() && method != "fd" {
+        return Err("--cash-dividends needs --method fd".into());
+    }
     let line = match method.as_str() {
         "bs" if style == Style::American => {
             return Err(
@@ -229,12 +259,11 @@ fn cmd_price(mut a: Args) -> CliResult<String> {
                 tree::price(&m, &o, style, kind, steps).map_err(say)?.price
             )
         }
-        "fd" => format!(
-            "{:.6}",
-            finite_difference::price(&m, &o, style, Grid::default())
-                .map_err(say)?
-                .price
-        ),
+        "fd" => {
+            let grid = Grid::default();
+            let solution = finite_difference::solve_with_dividends(&m, &o, style, grid, &dividends);
+            format!("{:.6}", solution.map_err(say)?.result.price)
+        }
         "mc" => {
             let config = a.simulation()?;
             let r = match style {
@@ -461,12 +490,114 @@ fn cmd_strategy(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
+fn cmd_hedge(mut a: Args) -> CliResult<String> {
+    let (m, o) = (a.market_with_vol()?, a.option()?);
+    let plan = HedgePlan {
+        rebalances: a.count_or("rebalances", 63)?,
+        realised_vol: a.number_or("realised-vol", m.vol)?,
+        drift: a.number_or("drift", m.rate)?,
+        cost: a.number_or("cost", 0.0)?,
+    };
+    let config = McConfig {
+        paths: a.count_or("paths", 50_000)?,
+        seed: a.count_or("seed", 42)? as u64,
+        ..McConfig::default()
+    };
+    a.finish()?;
+    let r = hedging::simulate(&m, &o, &plan, &config).map_err(say)?;
+    let mut out = String::new();
+    for (name, value) in [
+        ("Option sold for", r.premium),
+        ("Average profit", r.mean),
+        ("Standard deviation", r.std_dev),
+        ("Average trading cost", r.mean_cost),
+        ("5th percentile", r.quantile(0.05)),
+        ("Median", r.quantile(0.5)),
+        ("95th percentile", r.quantile(0.95)),
+        ("Average of worst 5%", -r.expected_shortfall(0.05)),
+    ] {
+        let _ = writeln!(out, "{name:<22}{value:>10.4}");
+    }
+    Ok(out)
+}
+
+fn read_quotes(path: &str) -> CliResult<Vec<chain::Quote>> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    chain::parse_csv(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+fn cmd_surface(mut a: Args) -> CliResult<String> {
+    let m = a.market()?;
+    let path = a.required("file")?;
+    a.finish()?;
+    let quotes = read_quotes(&path)?;
+    let vols: Vec<_> = chain::implied_vols(&m, &quotes)
+        .into_iter()
+        .filter_map(|v| v.ok())
+        .collect();
+    let surface = Surface::fit(&m, &vols).map_err(say)?;
+
+    let mut out = format!(
+        "{:>7}{:>10}{:>9}{:>9}{:>9}{:>9}{:>12}\n",
+        "expiry", "a", "b", "rho", "m", "s", "vol error"
+    );
+    for s in surface.slices() {
+        let v = s.svi;
+        let _ = writeln!(
+            out,
+            "{:>7.3}{:>10.5}{:>9.4}{:>9.4}{:>9.4}{:>9.4}{:>11.3}%",
+            s.expiry,
+            v.a,
+            v.b,
+            v.rho,
+            v.m,
+            v.s,
+            100.0 * s.rmse
+        );
+    }
+
+    let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
+    let strikes = [0.8, 0.9, 1.0, 1.1, 1.2].map(|r| r * m.spot);
+    for k in strikes {
+        let _ = write!(out, "{k:>16.2}");
+    }
+    out.push('\n');
+    for s in surface.slices() {
+        let _ = write!(out, "{:>7.3}", s.expiry);
+        for k in strikes {
+            let implied = 100.0 * surface.vol(k, s.expiry).map_err(say)?;
+            let local = surface
+                .local_vol(k, s.expiry)
+                .map_or("-".into(), |v| format!("{:.2}%", 100.0 * v));
+            let _ = write!(out, "{:>16}", format!("{implied:.2}% / {local}"));
+        }
+        out.push('\n');
+    }
+
+    let found = surface.arbitrage(3.0);
+    if found.is_empty() {
+        out += "\nNo static arbitrage within 3 standard deviations.\n";
+    }
+    for problem in found {
+        let _ = match problem {
+            Arbitrage::Butterfly { strike, expiry } => writeln!(
+                out,
+                "\nButterfly arbitrage near strike {strike:.2} at expiry {expiry}"
+            ),
+            Arbitrage::Calendar { strike, near, far } => writeln!(
+                out,
+                "\nCalendar arbitrage near strike {strike:.2} between expiries {near} and {far}"
+            ),
+        };
+    }
+    Ok(out)
+}
+
 fn cmd_smile(mut a: Args) -> CliResult<String> {
     let m = a.market()?;
     let path = a.required("file")?;
     a.finish()?;
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    let quotes = chain::parse_csv(&text).map_err(|e| format!("{path}: {e}"))?;
+    let quotes = read_quotes(&path)?;
     let vols = chain::implied_vols(&m, &quotes);
     let good: Vec<_> = vols
         .iter()
@@ -538,6 +669,8 @@ fn run(raw: &[String]) -> CliResult<String> {
         "asian" => cmd_asian,
         "heston" => cmd_heston,
         "strategy" => cmd_strategy,
+        "hedge" => cmd_hedge,
+        "surface" => cmd_surface,
         "smile" => cmd_smile,
         other => return Err(format!("unknown command `{other}`; try `optpricer help`")),
     };

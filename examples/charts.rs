@@ -1,12 +1,13 @@
-//! Draws the three charts in the README as SVG files under `docs/`.
+//! Draws the charts in the README as SVG files under `docs/`.
 //!
 //! ```text
 //! cargo run --release --example charts
 //! ```
 
 use options_pricer::finite_difference::{self, Grid};
+use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::tree::{self, TreeKind};
-use options_pricer::{black_scholes, chain, heston, Market, Style, Vanilla};
+use options_pricer::{black_scholes, chain, heston, Market, McConfig, Style, Vanilla};
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
@@ -244,8 +245,73 @@ fn smile() -> Result<(), Box<dyn Error>> {
     Ok(c.save("smile")?)
 }
 
+fn hedging_error() -> Result<(), Box<dyn Error>> {
+    let m = Market::new(100.0, 0.03, 0.0, 0.2);
+    let o = Vanilla::call(100.0, 0.25);
+    let config = McConfig {
+        paths: 400_000,
+        ..McConfig::default()
+    };
+    const BIN: f64 = 0.1;
+    const EDGE: f64 = 3.0;
+    let mut c = Chart::new(
+        "Hedging more often narrows the outcome",
+        "Simulated profit from selling a 3-month call for 4.36 and delta-hedging it, no trading costs",
+        (-EDGE, EDGE),
+        (0.0, 12.0),
+    );
+    c.axes(
+        &[
+            (-3.0, "-3"),
+            (-2.0, "-2"),
+            (-1.0, "-1"),
+            (0.0, "0"),
+            (1.0, "1"),
+            (2.0, "2"),
+            (3.0, "3"),
+        ],
+        &[(0.0, "0%"), (5.0, "5%"), (10.0, "10%")],
+        "Profit at expiry (vertical axis: share of paths in each 0.10 step)",
+    );
+    let mut legend = 11.4;
+    for (rebalances, color, name) in [
+        (3, AQUA, "Monthly"),
+        (13, ORANGE, "Weekly"),
+        (63, BLUE, "Daily"),
+    ] {
+        let plan = HedgePlan {
+            rebalances,
+            realised_vol: m.vol,
+            drift: m.rate,
+            cost: 0.0,
+        };
+        let r = hedging::simulate(&m, &o, &plan, &config)?;
+        let bins = (2.0 * EDGE / BIN).round() as usize;
+        let mut counts = vec![0usize; bins];
+        for p in &r.profits {
+            let bin = (p + EDGE) / BIN;
+            if bin >= 0.0 && bin < bins as f64 {
+                counts[bin as usize] += 1;
+            }
+        }
+        let points: Vec<(f64, f64)> = counts
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| {
+                let middle = -EDGE + (i as f64 + 0.5) * BIN;
+                (middle, 100.0 * n as f64 / r.profits.len() as f64)
+            })
+            .collect();
+        c.line(&points, color);
+        c.end_label(legend, color, name);
+        legend -= 0.85;
+    }
+    Ok(c.save("hedging")?)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     convergence()?;
     exercise_boundary()?;
-    smile()
+    smile()?;
+    hedging_error()
 }

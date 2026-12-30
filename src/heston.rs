@@ -8,8 +8,9 @@
 
 use crate::black_scholes;
 use crate::implied_vol;
-use crate::math::{gauss_legendre, norm_cdf, solve, Complex};
+use crate::math::{gauss_legendre, norm_cdf, Complex};
 use crate::monte_carlo::{run, McConfig, McResult};
+use crate::optimize::least_squares;
 use crate::rng::Rng;
 use crate::types::{invalid, positive, Market, OptionKind, PricingError, Result, Vanilla};
 use std::f64::consts::PI;
@@ -281,77 +282,19 @@ pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
             .map(|(o, target, vega)| Ok((price(m, &params, o)? - target) / vega))
             .collect()
     };
-    let sum_sq = |r: &[f64]| r.iter().map(|r| r * r).sum::<f64>();
-
     let mean_var = quotes.iter().map(|q| q.vol * q.vol).sum::<f64>() / quotes.len() as f64;
-    let mut x = [
+    let start = [
         mean_var.ln(),
         1.5_f64.ln(),
         mean_var.ln(),
         0.5_f64.ln(),
         (-0.5_f64).atanh(),
     ];
-    let mut r = residuals(&x)?;
-    let mut cost = sum_sq(&r);
-    let mut damping = 1e-3;
-    let mut iterations = 0;
-    'outer: while iterations < 200 {
-        iterations += 1;
-        const BUMP: f64 = 1e-5;
-        let mut columns = Vec::with_capacity(5);
-        for j in 0..5 {
-            let mut bumped = x;
-            bumped[j] += BUMP;
-            let up = residuals(&bumped)?;
-            columns.push(
-                up.iter()
-                    .zip(&r)
-                    .map(|(u, r)| (u - r) / BUMP)
-                    .collect::<Vec<_>>(),
-            );
-        }
-        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-        loop {
-            let mut a = [[0.0; 5]; 5];
-            let mut b = [0.0; 5];
-            for i in 0..5 {
-                b[i] = -dot(&columns[i], &r);
-                for j in 0..5 {
-                    a[i][j] = dot(&columns[i], &columns[j]);
-                }
-                a[i][i] += damping * a[i][i].max(1e-12);
-            }
-            // Cap each move so one bad step cannot throw the search away.
-            let step = solve(a, b).map(|s| s.map(|v| v.clamp(-1.0, 1.0)));
-            let trial = step.and_then(|step| {
-                let candidate = std::array::from_fn(|i| x[i] + step[i]);
-                let r = residuals(&candidate).ok()?;
-                Some((candidate, step, r))
-            });
-            if let Some((candidate, step, new_r)) = trial {
-                let new_cost = sum_sq(&new_r);
-                if new_cost < cost {
-                    let gain = cost - new_cost;
-                    let small = step.iter().all(|s| s.abs() < 1e-9);
-                    let done = gain <= 1e-12 * cost || new_cost < 1e-24 || small;
-                    (x, r, cost) = (candidate, new_r, new_cost);
-                    damping = (damping * 0.2).max(1e-12);
-                    if done {
-                        break 'outer;
-                    }
-                    break;
-                }
-            }
-            damping *= 5.0;
-            if damping > 1e10 {
-                break 'outer;
-            }
-        }
-    }
+    let fit = least_squares(start, residuals)?;
     Ok(Calibration {
-        params: decode(&x),
-        rmse: (cost / quotes.len() as f64).sqrt(),
-        iterations,
+        params: decode(&fit.x),
+        rmse: fit.rmse,
+        iterations: fit.iterations,
     })
 }
 

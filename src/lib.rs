@@ -7,12 +7,14 @@
 //! |---|---|
 //! | [`black_scholes`] | closed-form European and digital prices, eight Greeks |
 //! | [`tree`] | Cox-Ross-Rubinstein and Leisen-Reimer binomial trees |
-//! | [`finite_difference`] | Crank-Nicolson solver, early-exercise boundary |
+//! | [`finite_difference`] | Crank-Nicolson solver, exercise boundary, cash dividends |
 //! | [`monte_carlo`] | European, Asian, barrier and American simulation |
 //! | [`barrier`], [`asian`] | closed forms for path-dependent options |
 //! | [`implied_vol`] | volatility from a price, European or American |
 //! | [`heston`] | stochastic volatility: pricing, simulation, calibration |
 //! | [`strategy`] | multi-leg positions |
+//! | [`surface`] | SVI volatility surface, arbitrage checks, local volatility |
+//! | [`hedging`] | profit and loss of a delta hedge run in discrete steps |
 //! | [`chain`] | quotes from CSV to a volatility smile |
 
 #![forbid(unsafe_code)]
@@ -22,12 +24,15 @@ pub mod barrier;
 pub mod black_scholes;
 pub mod chain;
 pub mod finite_difference;
+pub mod hedging;
 pub mod heston;
 pub mod implied_vol;
 pub mod math;
 pub mod monte_carlo;
+mod optimize;
 pub mod rng;
 pub mod strategy;
+pub mod surface;
 pub mod tree;
 mod types;
 

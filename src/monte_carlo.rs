@@ -98,16 +98,16 @@ impl Moments {
     }
 }
 
-/// Averages `sample` over `config.paths / 2` independent draws. Each draw
-/// returns a value and a control whose true mean is `control_mean`; a control
-/// that never varies is ignored.
-pub(crate) fn run<S, F>(config: &McConfig, control_mean: f64, new_sampler: S) -> McResult
-where
-    S: Fn() -> F + Sync,
-    F: FnMut(&mut Rng) -> (f64, f64),
-{
-    let samples = (config.paths / 2).max(1);
-    let mut stream = Rng::new(config.seed);
+/// Splits `samples` draws into batches with separate random streams and runs
+/// them on several threads. `work` gets a generator and the number of draws to
+/// make. Results come back in batch order, whichever thread produced them.
+pub(crate) fn run_batches<T: Send>(
+    samples: usize,
+    seed: u64,
+    threads: usize,
+    work: impl Fn(&mut Rng, usize) -> T + Sync,
+) -> Vec<T> {
+    let mut stream = Rng::new(seed);
     let streams: Vec<Rng> = (0..BATCHES)
         .map(|_| {
             let own = stream.clone();
@@ -115,7 +115,7 @@ where
             own
         })
         .collect();
-    let threads = match config.threads {
+    let threads = match threads {
         0 => thread::available_parallelism().map_or(1, |n| n.get()),
         n => n,
     }
@@ -130,27 +130,40 @@ where
                 return done;
             }
             let count = samples / BATCHES + usize::from(batch < samples % BATCHES);
-            let mut rng = streams[batch].clone();
-            let mut sampler = new_sampler();
-            let mut moments = Moments::default();
-            for _ in 0..count {
-                let (y, x) = sampler(&mut rng);
-                moments.push(y, x);
-            }
-            done.push((batch, moments));
+            done.push((batch, work(&mut streams[batch].clone(), count)));
         }
     };
-    let mut parts: Vec<(usize, Moments)> = thread::scope(|scope| {
+    let mut parts: Vec<(usize, T)> = thread::scope(|scope| {
         let handles: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
         handles
             .into_iter()
             .flat_map(|h| h.join().expect("a simulation thread panicked"))
             .collect()
     });
-    // Merge in batch order so rounding does not depend on scheduling.
     parts.sort_by_key(|(batch, _)| *batch);
+    parts.into_iter().map(|(_, part)| part).collect()
+}
+
+/// Averages a sampler over `config.paths / 2` independent draws. Each draw
+/// returns a value and a control whose true mean is `control_mean`; a control
+/// that never varies is ignored.
+pub(crate) fn run<S, F>(config: &McConfig, control_mean: f64, new_sampler: S) -> McResult
+where
+    S: Fn() -> F + Sync,
+    F: FnMut(&mut Rng) -> (f64, f64),
+{
+    let samples = (config.paths / 2).max(1);
+    let parts = run_batches(samples, config.seed, config.threads, |rng, count| {
+        let mut sampler = new_sampler();
+        let mut moments = Moments::default();
+        for _ in 0..count {
+            let (y, x) = sampler(rng);
+            moments.push(y, x);
+        }
+        moments
+    });
     let mut total = Moments::default();
-    for (_, part) in &parts {
+    for part in &parts {
         total.merge(part);
     }
 

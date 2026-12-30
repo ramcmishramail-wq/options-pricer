@@ -60,6 +60,31 @@ fn every_command_runs() {
 }
 
 #[test]
+fn hedge_and_dividends() {
+    let base = "--spot 100 --strike 100 --rate 3% --vol 20% --expiry 0.25";
+    let out = ok(&format!("hedge {base} --cost 0.1% --paths 2000"));
+    assert!(out.contains("Average of worst 5%"), "{out}");
+    let price = |extra: &str| -> f64 {
+        ok(&format!("price {base} --style american {extra}"))
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    assert!(price("--cash-dividends 0.1:2,0.2:2") < price("") - 1.0);
+    fails(&format!("price {base} --cash-dividends 2"), "is not like");
+    fails(
+        &format!("price {base} --method bs --cash-dividends 0.1:2"),
+        "needs --method fd",
+    );
+}
+
+#[test]
+fn sample_surface_has_no_arbitrage() {
+    let out = ok("surface --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%");
+    assert!(out.contains("No static arbitrage"), "{out}");
+}
+
+#[test]
 fn sample_chain_is_fitted() {
     let out = ok("smile --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%");
     assert!(out.contains("Heston fit"), "{out}");

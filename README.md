@@ -9,7 +9,7 @@ Option pricing in Rust, with no dependencies. It prices the same contract severa
 | Contract | Methods |
 |---|---|
 | European calls and puts | Black-Scholes closed form, two binomial trees, finite differences, Monte Carlo, Heston |
-| American calls and puts | two binomial trees, finite differences with the exercise boundary, least-squares Monte Carlo |
+| American calls and puts | two binomial trees, finite differences with the exercise boundary and cash dividends, least-squares Monte Carlo |
 | Barrier options | Reiner-Rubinstein closed form, Monte Carlo with a Brownian-bridge correction |
 | Asian options | closed form for a geometric average, Monte Carlo for an arithmetic one |
 | Digital options | closed form |
@@ -20,6 +20,10 @@ It also has:
 - **Greeks:** delta, gamma, vega, theta, rho, vanna, volga and charm.
 - **Implied volatility:** for European and American options. Quotes that no volatility can explain are refused with the allowed range.
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
+- **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility.
+- **Hedging simulator:** the profit and loss of a delta hedge that is adjusted only now and then, with trading costs and a volatility you did not expect.
+
+The maths behind each method, and why it was chosen, is in [docs/methods.md](docs/methods.md).
 
 ## Try it
 
@@ -50,7 +54,10 @@ optpricer greeks --spot 100 --strike 105 --vol 20% --rate 5% --expiry 90d
 optpricer iv --price 4.76 --spot 42 --strike 40 --rate 10% --expiry 0.5
 optpricer barrier --barrier down-out --level 90 --spot 100 --strike 100 --vol 25% --expiry 1
 optpricer strategy --name iron-condor --strikes 80,90,110,120 --spot 100 --vol 25% --expiry 0.25
+optpricer price --style american --cash-dividends 0.45:2,0.95:2 --spot 100 --strike 95 --vol 25% --expiry 1
+optpricer hedge --rebalances 63 --cost 0.1% --spot 100 --strike 100 --vol 20% --expiry 0.25
 optpricer smile --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%
+optpricer surface --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%
 ```
 
 `optpricer help` lists everything.
@@ -103,11 +110,17 @@ Black-Scholes assumes one volatility for every strike. Real quotes disagree, and
 
 The quotes in [`data/sample_chain.csv`](data/sample_chain.csv) are made up. They were generated from a Heston model and rounded to the cent, so a good fit here shows that the calibration works, not that the model fits a real market.
 
+## Hedging in practice
+
+Black-Scholes assumes the seller of an option adjusts the hedge at every instant and for free. `optpricer hedge` shows what happens otherwise. Hedging four times as often halves the spread of outcomes, but trading costs grow with every adjustment.
+
+![Distribution of profit for monthly, weekly and daily hedging](docs/hedging.svg)
+
 ## How it is tested
 
 - **Against published numbers:** Hull's textbook example, the American puts in Longstaff and Schwartz (2001), Haug's barrier table, and the Heston test case of Fang and Oosterlee (2008).
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
-- **Against theory:** put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
+- **Against theory:** simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 
 ```sh
 cargo test
@@ -115,7 +128,8 @@ cargo test
 
 ## Limits
 
-- Volatility and interest rates are constant except in the Heston model, and dividends are a continuous yield rather than dated cash payments.
+- Interest rates are constant. Volatility is too, except in the Heston and local-volatility models.
+- Dated cash dividends work only with the finite-difference solver. The other methods take a continuous yield.
 - Closed-form barriers assume the barrier is watched continuously. A barrier checked once a day is worth a little more for a knock-out and less for a knock-in.
 - The simulated American price allows exercise only on the simulated dates (50 by default), so it sits slightly below the tree and the grid.
 - The finite-difference solver refuses an American put with a negative rate and an American call with a negative dividend yield, where two exercise boundaries can appear. The trees handle both.
@@ -128,6 +142,7 @@ This is a learning and research project, not investment advice.
 |---|---|
 | `src/` | the library, one module per method |
 | `src/bin/optpricer.rs` | the command-line tool |
+| `docs/methods.md` | the maths behind each method |
 | `examples/` | quickstart, timings, and the scripts behind the charts and sample data |
 | `tests/` | published values, cross-checks and command-line tests |
 
@@ -137,6 +152,9 @@ This is a learning and research project, not investment advice.
 - Brennan and Schwartz (1977), *The valuation of American put options*
 - Cox, Ross and Rubinstein (1979), *Option pricing: a simplified approach*
 - Fang and Oosterlee (2008), *A novel pricing method for European options based on Fourier-cosine series expansions*
+- Derman and Kamal (1999), *When you cannot hedge continuously: the corrections to Black-Scholes*
+- Dupire (1994), *Pricing with a smile*
+- Gatheral and Jacquier (2014), *Arbitrage-free SVI volatility surfaces*
 - Heston (1993), *A closed-form solution for options with stochastic volatility*
 - Leisen and Reimer (1996), *Binomial models for option valuation: examining and improving convergence*
 - Lewis (2001), *A simple option formula for general jump-diffusion and other exponential Lévy processes*

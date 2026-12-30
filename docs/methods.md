@@ -1,0 +1,146 @@
+# How each method works
+
+This guide explains the maths in the library and the choices behind it. The code follows the same order and uses the same names.
+
+Throughout, $S$ is the spot, $K$ the strike, $T$ the time to expiry in years, $r$ the interest rate, $q$ the dividend yield and $\sigma$ the volatility. $N$ is the standard normal distribution function, and $F = S e^{(r-q)T}$ is the forward price.
+
+## Black-Scholes
+
+If the spot follows geometric Brownian motion, a continuously adjusted hedge removes all risk, and the option must satisfy
+
+$$
+\frac{\partial V}{\partial t} + \tfrac12 \sigma^2 S^2 \frac{\partial^2 V}{\partial S^2} + (r-q) S \frac{\partial V}{\partial S} - rV = 0 .
+$$
+
+For a European call the solution is
+
+$$
+C = S e^{-qT} N(d_1) - K e^{-rT} N(d_2), \qquad
+d_1 = \frac{\ln(F/K)}{\sigma\sqrt T} + \tfrac12 \sigma\sqrt T, \qquad
+d_2 = d_1 - \sigma\sqrt T .
+$$
+
+Everything else in the library is checked against this formula wherever the two overlap.
+
+The Greeks are its exact derivatives. The accuracy of $N$ matters more than it looks: a far out-of-the-money option is worth a tiny tail probability, so the library switches to a continued fraction beyond three standard deviations to keep the *relative* error small.
+
+## Binomial trees
+
+A tree replaces the continuous path by $n$ up-or-down moves and works backwards from expiry. At each node an American option is worth the larger of holding and exercising.
+
+- **Cox-Ross-Rubinstein** uses $u = e^{\sigma\sqrt{\Delta t}}$ and $d = 1/u$. The error shrinks like $1/n$ and jumps about, because the strike falls at a different place between the final nodes as $n$ changes.
+- **Leisen-Reimer** chooses the moves so that the tree is centred on the strike. For European options the error falls smoothly like $1/n^2$. For American options the early-exercise error dominates and the gain is smaller.
+
+## Finite differences
+
+In $x = \ln S$ the equation has constant coefficients, so it is solved on an even grid in $x$, stepping back from expiry with the Crank-Nicolson scheme. Four details matter:
+
+1. **The kink in the payoff.** Crank-Nicolson barely damps the fastest oscillations, which show up in gamma. The first two steps are replaced by four implicit half steps (Rannacher).
+2. **The strike between nodes.** The payoff in the cell holding the strike is replaced by its average over that cell.
+3. **Early exercise.** The tridiagonal solve sweeps from the exercise side and applies $V \ge \text{payoff}$ at each node (Brennan and Schwartz). This is exact for the discrete problem when there is one exercise boundary, so the solver refuses the cases where there can be two.
+4. **Time steps.** They are smallest near expiry, where the exercise boundary moves fastest.
+
+### Cash dividends
+
+On the date of a dividend $D$ the spot falls by $D$ but the option does not jump, so
+
+$$
+V(S, t^-) = V(S - D, t^+) .
+$$
+
+The solver stops on each date, reads the value at $S - D$ by cubic interpolation, checks for exercise, and restarts with implicit half steps. This is why a call can be worth exercising just before a dividend, while a call on a stock without dividends never is.
+
+### The exercise boundary
+
+Just beyond the boundary $S^*$ the time value grows like $(S - S^*)^2$. Its square root is therefore nearly a straight line, and extending that line to zero locates $S^*$ between two nodes.
+
+## Monte Carlo
+
+The price is an average of discounted payoffs, with an error of $s/\sqrt{n}$ for $n$ independent samples with standard deviation $s$. The work goes into making $s$ small:
+
+- **Antithetic paths:** each set of random numbers is used twice, once with the signs flipped.
+- **Control variates:** alongside the payoff $Y$ we average something similar, $X$, whose mean is known, and report $\bar Y - \beta(\bar X - E[X])$ with the best $\beta$. An arithmetic Asian option uses the geometric one, whose average is lognormal and has a closed form.
+
+Paths are split into 64 batches with separate random streams, so the result is the same however many threads run.
+
+### Barriers
+
+Checking a barrier only at the simulated dates misses paths that crossed and came back. Between two points $a$ and $b$ above a barrier, measured as log-distances from it, a Brownian path touches the barrier with probability
+
+$$
+\exp\!\left(-\frac{2ab}{\sigma^2 \Delta t}\right).
+$$
+
+Each path is weighted by its chance of survival, which removes the bias entirely.
+
+### American options
+
+Longstaff and Schwartz estimate the value of holding by regressing future cash flows on the current spot. If the same paths are used to fit the rule and to value it, the rule partly fits the noise and the price can come out too high. Here the rule is fitted on one set of paths and valued on another. The result is the value of a rule somebody could really follow, so any bias is downwards.
+
+## Implied volatility
+
+Black-Scholes prices rise with volatility, so each price inside the no-arbitrage bounds has exactly one implied volatility. The search has two tricks:
+
+- Put-call parity turns every quote into the out-of-the-money option with the same strike, which removes the intrinsic value.
+- Newton's method is applied to the *logarithm* of the price. Prices in the wings vary over many orders of magnitude, but their logarithms are well behaved. If a step leaves the known bracket, bisection takes over.
+
+## Heston
+
+The variance $v$ is random and pulled back to a long-run level:
+
+$$
+dS = (r-q) S\,dt + \sqrt v\, S\,dW_1, \qquad
+dv = \kappa(\theta - v)\,dt + \xi\sqrt v\,dW_2, \qquad
+dW_1\,dW_2 = \rho\,dt .
+$$
+
+A negative $\rho$ makes volatility rise when the spot falls, which tilts the smile. A larger $\xi$ bends it.
+
+There is no density in closed form, but the characteristic function $\varphi$ of $\ln(S_T/F)$ is known, and the call price is one integral (Lewis):
+
+$$
+C = S e^{-qT} - \frac{\sqrt{SK}\,e^{-(r+q)T/2}}{\pi}
+\int_0^\infty \operatorname{Re}\!\left[e^{iu\ln(F/K)}\,\varphi(u - \tfrac i2)\right] \frac{du}{u^2 + \frac14} .
+$$
+
+The textbook form of $\varphi$ can jump between branches of the complex logarithm at long expiries. The library uses the form of Albrecher et al., which does not. The integral is computed by Gauss-Legendre quadrature on panels that start narrow, because of the denominator, and stop once the tail is negligible.
+
+**Simulation** uses Andersen's quadratic-exponential scheme, which matches the mean and variance of $v$ at each step and behaves well even when $v$ often touches zero.
+
+**Calibration** is a Levenberg-Marquardt search on transformed parameters that cannot leave their valid range. Price errors are divided by vega, which makes them volatility errors to first order.
+
+## Volatility surface
+
+For one expiry, write total variance $w = \sigma^2 T$ as a function of $k = \ln(K/F)$. The raw SVI curve is
+
+$$
+w(k) = a + b\left(\rho (k - m) + \sqrt{(k-m)^2 + s^2}\right).
+$$
+
+It has straight wings, as theory requires, and five parameters that each do something visible. Between expiries $w$ is interpolated linearly at fixed $k$.
+
+**Butterfly arbitrage** means a negative probability somewhere. It is absent when
+
+$$
+g(k) = \left(1 - \frac{k w'}{2w}\right)^2 - \frac{w'^2}{4}\left(\frac1w + \frac14\right) + \frac{w''}{2} \;\ge\; 0 .
+$$
+
+**Calendar arbitrage** is absent when $w$ never falls as $T$ grows at fixed $k$.
+
+**Local volatility** is the function of spot and time that reprices the whole surface (Dupire, in Gatheral's form):
+
+$$
+\sigma_{\text{loc}}^2 = \frac{\partial w / \partial T}{g(k)} .
+$$
+
+Both parts must be positive, so a surface with an arbitrage has no local volatility there, and the library returns an error instead of a number. The tests simulate the local-volatility model and recover the prices that the surface started from.
+
+## Discrete hedging
+
+Sell one option for its Black-Scholes price, hold $\Delta$ shares, and adjust only $n$ times. The final profit is then random. If volatility was forecast correctly its mean is about zero, and its standard deviation is roughly (Derman and Kamal)
+
+$$
+\sqrt{\frac{\pi}{4}}\;\frac{\sigma\,\text{vega}}{\sqrt n} .
+$$
+
+To halve the risk you must trade four times as often, and every trade costs money. If the realised volatility differs from the one the option was sold at, the average profit moves by about vega times the difference. That is the sense in which selling an option and hedging it is a bet on volatility.
