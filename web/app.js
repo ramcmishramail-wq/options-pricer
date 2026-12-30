@@ -98,12 +98,20 @@ const PRESETS = {
   "No smile": { v0: 20, theta: 20, kappa: 2, xi: 1, rho: 0 },
 };
 
+// Each method as used for a European option, and for an American one.
+const same = (...method) => [method, method];
 const METHODS = [
-  ["Black-Scholes formula", "Exact, for European options only"],
-  ["Leisen-Reimer tree", "501 up-or-down steps, centred on the strike"],
-  ["Cox-Ross-Rubinstein tree", "501 up-or-down steps, the textbook version"],
-  ["Finite differences", "The pricing equation on a grid of 800 prices and 400 dates"],
-  ["Simulation", ""],
+  [
+    ["Black-Scholes formula", "Exact"],
+    ["Exercise boundary", "Finds when to exercise, then prices that. The most accurate here"],
+  ],
+  same("Leisen-Reimer tree", "501 up-or-down steps, centred on the strike"),
+  same("Cox-Ross-Rubinstein tree", "501 up-or-down steps, the textbook version"),
+  same("Finite differences", "The pricing equation on a grid of 800 prices and 400 dates"),
+  [
+    ["Simulation", "100,000 random paths"],
+    ["Simulation", "20,000 random paths, with 50 dates to exercise on"],
+  ],
 ];
 
 // ---------------------------------------------------------------- Inputs
@@ -514,7 +522,7 @@ function showOption() {
 
 function showBoundary({ put, american, spot, strike, years, vol, rate, dividend, kind }) {
   const line = american
-    ? rows(pricer.exercise_boundary(put, strike, years, vol, rate, dividend), 2)
+    ? rows(pricer.exercise_boundary(put, strike, years, vol, rate, dividend, 121), 2)
         .map(([left, at]) => [Math.max(0, 365 * (years - left)), at])
         .reverse()
     : [];
@@ -1023,7 +1031,7 @@ async function showMethods(run) {
     c.dividend,
   ];
   const results = [];
-  for (const method of c.american ? [1, 2, 3, 4] : [0, 1, 2, 3, 4]) {
+  for (const method of METHODS.keys()) {
     const start = performance.now();
     let [value, error] = pricer.price_by(method, ...inputs);
     // Browsers round their clocks, some to 100 ms, so repeat the quick ones.
@@ -1040,7 +1048,7 @@ async function showMethods(run) {
   const values = results.map((r) => r.value);
   const spread = Math.max(...values) - Math.min(...values);
   headline(
-    `${results.length === 5 ? "Five" : "Four"} methods agree to within ${money(spread)}`,
+    `Five methods agree to within ${money(spread)}`,
     `The same ${c.style} ${c.kind}, priced independently each time. The times are from your device.`,
   );
   const middle = values[0];
@@ -1052,12 +1060,7 @@ async function showMethods(run) {
   const digits = Math.max(2, Math.min(8, Math.ceil(1 - Math.log10(spread || 1e-6))));
   $("chart-methods").replaceChildren(
     ...results.map(({ method, value, error, time }) => {
-      const [name, text] = METHODS[method];
-      const detail =
-        text ||
-        (c.american
-          ? "20,000 random paths, with 50 dates to exercise on"
-          : "100,000 random paths");
+      const [name, detail] = METHODS[method][c.american ? 1 : 0];
       const range = `left:${at(value - 1.96 * error)}%;width:${(48 * 3.92 * error) / half}%`;
       return element(
         "li",

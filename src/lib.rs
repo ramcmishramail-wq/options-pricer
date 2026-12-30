@@ -6,6 +6,7 @@
 //! | Module | What it does |
 //! |---|---|
 //! | [`black_scholes`] | closed-form European and digital prices, eight Greeks |
+//! | [`american`] | American prices and Greeks from the exercise boundary, usually to ten digits |
 //! | [`tree`] | Cox-Ross-Rubinstein and Leisen-Reimer binomial trees |
 //! | [`finite_difference`] | Crank-Nicolson solver, exercise boundary, cash dividends |
 //! | [`monte_carlo`] | European, Asian, barrier and American simulation |
@@ -19,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod american;
 pub mod asian;
 pub mod barrier;
 pub mod black_scholes;

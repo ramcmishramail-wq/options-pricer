@@ -6,6 +6,7 @@
 //! Text goes in through [`input_ptr`]. That is all the page needs, so there is
 //! no binding generator.
 
+use options_pricer::american::{self, American};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::strategy::Strategy;
@@ -104,17 +105,18 @@ fn simulation(paths: usize) -> McConfig {
     }
 }
 
+/// The price by the most accurate method there is.
+fn best(m: &Market, o: &Vanilla, style: Style) -> Answer<f64> {
+    Ok(match style {
+        Style::European => black_scholes::price(m, o)?,
+        Style::American => american::price(m, o)?,
+    })
+}
+
 /// `count` evenly spaced values from `low` to `high`.
 fn spread(low: f64, high: f64, count: i32) -> impl Iterator<Item = f64> {
     let last = (count - 1).max(1) as f64;
     (0..count).map(move |i| low + (high - low) * i as f64 / last)
-}
-
-/// Steps in the tree behind American prices, Greeks and implied volatilities.
-const STEPS: usize = 501;
-
-fn american_price(m: &Market, o: &Vanilla, steps: usize) -> Answer<f64> {
-    Ok(tree::price(m, o, Style::American, TreeKind::LeisenReimer, steps)?.price)
 }
 
 /// Price, European price, delta, gamma, vega, theta and rho.
@@ -133,27 +135,12 @@ pub extern "C" fn quote(
         let m = Market::new(spot, rate, dividend, vol);
         let o = vanilla(put, strike, years);
         let european = black_scholes::price(&m, &o)?;
-        if american == 0 {
-            let g = black_scholes::greeks(&m, &o)?;
-            return Ok(vec![
-                european, european, g.delta, g.gamma, g.vega, g.theta, g.rho,
-            ]);
-        }
-
-        let r = tree::price(&m, &o, Style::American, TreeKind::LeisenReimer, STEPS)?;
-        // A tree gives no vega or rho, so take differences between trees.
-        let slope = |bump: f64, moved: &dyn Fn(f64) -> Market| -> Answer<f64> {
-            let up = american_price(&moved(bump), &o, STEPS)?;
-            let down = american_price(&moved(-bump), &o, STEPS)?;
-            Ok((up - down) / (2.0 * bump))
+        let (price, g) = match style(american) {
+            Style::European => (european, black_scholes::greeks(&m, &o)?),
+            Style::American => (american::price(&m, &o)?, american::greeks(&m, &o)?),
         };
-        let vega = slope(0.01 * vol, &|bump| m.with_vol(vol + bump))?;
-        let rho = slope(1e-4, &|bump| Market {
-            rate: rate + bump,
-            ..m
-        })?;
         Ok(vec![
-            r.price, european, r.delta, r.gamma, vega, r.theta, rho,
+            price, european, g.delta, g.gamma, g.vega, g.theta, g.rho,
         ])
     })
 }
@@ -173,13 +160,17 @@ pub extern "C" fn value_curve(
     count: i32,
 ) -> i32 {
     reply(|| {
+        let m = Market::new(strike, rate, dividend, vol);
         let o = vanilla(put, strike, years);
+        let flexible = match style(american) {
+            Style::European => None,
+            Style::American => Some(American::new(&m, &o)?),
+        };
         let mut out = Vec::new();
         for spot in spread(low, high, count) {
-            let m = Market::new(spot, rate, dividend, vol);
-            let value = match style(american) {
-                Style::European => black_scholes::price(&m, &o)?,
-                Style::American => american_price(&m, &o, 151)?,
+            let value = match &flexible {
+                None => black_scholes::price(&m.with_spot(spot), &o)?,
+                Some(option) => option.at(spot)?.price,
             };
             out.extend([spot, value, o.payoff(spot)]);
         }
@@ -187,8 +178,8 @@ pub extern "C" fn value_curve(
     })
 }
 
-/// Years left and the spot at which to exercise, from expiry back to today.
-/// Empty when exercising early never pays.
+/// Years left and the spot at which to exercise, from expiry back to today, for
+/// `count` moments. Empty when exercising early never pays.
 #[no_mangle]
 pub extern "C" fn exercise_boundary(
     put: i32,
@@ -197,20 +188,17 @@ pub extern "C" fn exercise_boundary(
     vol: f64,
     rate: f64,
     dividend: f64,
+    count: i32,
 ) -> i32 {
     reply(|| {
         // The boundary does not depend on today's spot.
         let m = Market::new(strike, rate, dividend, vol);
-        let o = vanilla(put, strike, years);
-        let grid = Grid {
-            space: 2000,
-            time: 150,
-        };
-        let solution = finite_difference::solve(&m, &o, Style::American, grid)?;
-        Ok(solution
-            .exercise_boundary
-            .iter()
-            .flat_map(|p| [p.time_left, p.spot])
+        let option = American::new(&m, &vanilla(put, strike, years))?;
+        // It moves fastest near expiry, so put more of the moments there.
+        Ok(spread(0.0, 1.0, count)
+            .map(|x| years * x * x)
+            .filter_map(|left| Some([left, option.boundary(left)?]))
+            .flatten()
             .collect())
     })
 }
@@ -218,8 +206,9 @@ pub extern "C" fn exercise_boundary(
 /// One option priced by one method: the price and its standard error, which is
 /// zero for the methods without random numbers.
 ///
-/// Methods: 0 closed form (European only), 1 Leisen-Reimer tree, 2
-/// Cox-Ross-Rubinstein tree, 3 finite differences, 4 simulation.
+/// Methods: 0 closed form, or the exercise boundary for an American option, 1
+/// Leisen-Reimer tree, 2 Cox-Ross-Rubinstein tree, 3 finite differences, 4
+/// simulation.
 #[no_mangle]
 pub extern "C" fn price_by(
     method: i32,
@@ -236,9 +225,9 @@ pub extern "C" fn price_by(
         let m = Market::new(spot, rate, dividend, vol);
         let o = vanilla(put, strike, years);
         let style = style(american);
-        let on_tree = |kind| tree::price(&m, &o, style, kind, STEPS);
+        let on_tree = |kind| tree::price(&m, &o, style, kind, 501);
         let price = match method {
-            0 => black_scholes::price(&m, &o)?,
+            0 => best(&m, &o, style)?,
             1 => on_tree(TreeKind::LeisenReimer)?.price,
             2 => on_tree(TreeKind::CoxRossRubinstein)?.price,
             3 => finite_difference::price(&m, &o, style, Grid::default())?.price,
@@ -271,7 +260,7 @@ pub extern "C" fn implied(
         let o = vanilla(put, strike, years);
         let vol = match style(american) {
             Style::European => implied_vol::european(&m, &o, price)?,
-            Style::American => implied_vol::american(&m, &o, price, STEPS)?,
+            Style::American => implied_vol::american(&m, &o, price)?,
         };
         Ok(vec![vol])
     })
@@ -498,11 +487,7 @@ pub extern "C" fn convergence(
     reply(|| {
         let m = Market::new(spot, rate, dividend, vol);
         let o = vanilla(put, strike, years);
-        let accurate = match style(american) {
-            Style::European => black_scholes::price(&m, &o)?,
-            Style::American => american_price(&m, &o, 2001)?,
-        };
-        let mut out = vec![accurate];
+        let mut out = vec![best(&m, &o, style(american))?];
         for steps in low..=high {
             let on_tree = |kind| {
                 tree::price(&m, &o, style(american), kind, steps as usize)

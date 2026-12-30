@@ -31,20 +31,20 @@ test("every method agrees on an American put", () => {
   // Longstaff and Schwartz (2001), table 1: 4.478 with 50 exercise dates a year.
   const contract = [1, 1, 36, 40, 1, 0.2, 0.06, 0];
   const [price, european, , , vega, , rho] = pricer.quote(...contract);
-  close(price, 4.486, 0.001, "tree");
+  close(price, 4.486674, 1e-6, "boundary");
   assert.ok(european < price);
-  for (const method of [1, 2, 3, 4]) {
+  for (const method of [0, 1, 2, 3, 4]) {
     const [value, error] = pricer.price_by(method, ...contract);
     close(value, price, 0.015 + 3 * error, `method ${method}`);
   }
 
   // Vega and rho come from differences: compare with wider ones.
   const bump = (vol, rate) => pricer.quote(1, 1, 36, 40, 1, vol, rate, 0)[0];
-  close(vega, (bump(0.21, 0.06) - bump(0.19, 0.06)) / 0.02, 0.05, "vega");
-  close(rho, (bump(0.2, 0.065) - bump(0.2, 0.055)) / 0.01, 0.2, "rho");
+  close(vega, (bump(0.201, 0.06) - bump(0.199, 0.06)) / 0.002, 1e-3, "vega");
+  close(rho, (bump(0.2, 0.061) - bump(0.2, 0.059)) / 0.002, 1e-2, "rho");
 
   const [vol] = pricer.implied(1, 1, 36, 40, 1, 0.06, 0, price);
-  close(vol, 0.2, 1e-6, "implied volatility");
+  close(vol, 0.2, 1e-9, "implied volatility");
 });
 
 test("curves run from one end to the other", () => {
@@ -54,12 +54,14 @@ test("curves run from one end to the other", () => {
   // Deep in the money the put is exercised at once.
   assert.deepEqual([curve[1], curve[2]], [50, 50]);
 
-  const boundary = pricer.exercise_boundary(1, 100, 0.25, 0.25, 0.05, 0);
+  const boundary = pricer.exercise_boundary(1, 100, 0.25, 0.25, 0.05, 0, 9);
+  assert.equal(boundary.length, 18);
+  assert.deepEqual(boundary.slice(0, 2), [0, 100]);
   const [yearsLeft, spot] = boundary.slice(-2);
   close(yearsLeft, 0.25, 1e-12, "today");
   assert.ok(spot > 80 && spot < 90);
   // A call without dividends is never exercised early.
-  assert.deepEqual(pricer.exercise_boundary(0, 100, 0.25, 0.25, 0.05, 0), []);
+  assert.deepEqual(pricer.exercise_boundary(0, 100, 0.25, 0.25, 0.05, 0, 9), []);
 });
 
 test("an iron condor adds up", () => {
@@ -141,7 +143,10 @@ test("refused inputs explain themselves", () => {
   const refuses = (call, message) =>
     assert.throws(call, (e) => e instanceof PricingError && message.test(e.message));
   refuses(() => pricer.quote(0, 0, -5, 100, 1, 0.2, 0, 0), /spot is -5/);
-  refuses(() => pricer.quote(0, 1, 100, 150, 9, 0.001, 0.5, 0), /volatility is too low/);
+  refuses(
+    () => pricer.price_by(1, 0, 1, 100, 150, 9, 0.001, 0.5, 0),
+    /volatility is too low/,
+  );
   refuses(() => pricer.implied(0, 0, 100, 100, 1, 0, 0, 200), /no volatility/);
   refuses(() => pricer.strategy(1, 110, 90, 0, 0, 1, 100, 0.2, 0, 0), /above the strike/);
   pricer.write_text("type,strike,expiry,price\ncall,ten,1,2");
@@ -156,7 +161,7 @@ const VIEWS = {
   hedging: /Hedged daily, 9 results in 10 fall between .1\.\d\d and 0\.\d\d/,
   smile: /Low strikes carry 25% volatility, high strikes 14%/,
   quotes: /The curves fit 33 quotes to within 0\.11 points/,
-  methods: /Four methods agree to within 0\.00\d/,
+  methods: /Five methods agree to within 0\.00\d/,
 };
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(
   (name) => spawnSync(name, ["--version"]).status === 0,

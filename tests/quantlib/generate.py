@@ -113,7 +113,7 @@ def american(c):
         scheme = ql.QdFpAmericanEngine.highPrecisionScheme()
         return value(option, ql.QdFpAmericanEngine(process(c | {"spot": spot}), scheme))
 
-    step = 0.02 * c["spot"] * c["vol"] * math.sqrt(c["days"] / 365)
+    step = 1e-4 * c["spot"]
     down, middle, up = (price(c["spot"] + i * step) for i in (-1, 0, 1))
     return {"price": middle, "delta": (up - down) / (2 * step)}
 

@@ -7,7 +7,8 @@
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    black_scholes, heston, implied_vol, monte_carlo, HestonParams, Market, McConfig, Style, Vanilla,
+    american, black_scholes, heston, implied_vol, monte_carlo, HestonParams, Market, McConfig,
+    Style, Vanilla,
 };
 use std::hint::black_box;
 use std::time::Instant;
@@ -33,7 +34,6 @@ fn main() {
         rho: -0.7,
     });
     let quote = black_scholes::price(&m, &o).unwrap();
-    let american = Style::American;
     let config = McConfig::default();
 
     time("Black-Scholes price", 1_000_000, || {
@@ -46,13 +46,16 @@ fn main() {
         implied_vol::european(&m, &o, quote).unwrap()
     });
     time("Heston price", 2_000, || heston::price(&m, &p, &o).unwrap());
+    time("American put, exercise boundary", 2_000, || {
+        american::price(&m, &o).unwrap()
+    });
     time("American put, Leisen-Reimer, 1001 steps", 200, || {
-        tree::price(&m, &o, american, TreeKind::LeisenReimer, 1001)
+        tree::price(&m, &o, Style::American, TreeKind::LeisenReimer, 1001)
             .unwrap()
             .price
     });
     time("American put, finite differences, 800 x 400", 100, || {
-        finite_difference::price(&m, &o, american, Grid::default())
+        finite_difference::price(&m, &o, Style::American, Grid::default())
             .unwrap()
             .price
     });

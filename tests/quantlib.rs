@@ -1,6 +1,7 @@
 //! Compares the library with QuantLib on random contracts. The cases come from
 //! `tests/quantlib/generate.py`, which also explains how to try more of them.
 
+use options_pricer::american::American;
 use options_pricer::asian::{self, Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::black_scholes::{self, DigitalPayout};
@@ -127,10 +128,11 @@ fn european() {
 
 #[test]
 fn american() {
-    let mut gaps: [Gaps; 6] = Default::default();
+    let mut gaps: [Gaps; 8] = Default::default();
     for c in cases("american") {
         let (m, o) = (c.market(), c.option());
         let results = [
+            American::new(&m, &o).unwrap().at(m.spot).unwrap(),
             tree::price(&m, &o, Style::American, TreeKind::LeisenReimer, 1001).unwrap(),
             tree::price(&m, &o, Style::American, TreeKind::CoxRossRubinstein, 1000).unwrap(),
             finite_difference::price(&m, &o, Style::American, Grid::default()).unwrap(),
@@ -140,11 +142,17 @@ fn american() {
             gaps[2 * i + 1].add(r.delta - c.number("delta"), &c);
         }
     }
-    let names = ["Leisen-Reimer", "Cox-Ross-Rubinstein", "grid"];
+    // Delta has a kink where exercise begins, and errors are largest there.
+    let methods = [
+        ("boundary", [1e-7, 1e-5]),
+        ("Leisen-Reimer", [2e-4, 1e-2]),
+        ("Cox-Ross-Rubinstein", [2e-4, 1e-2]),
+        ("grid", [2e-4, 1e-2]),
+    ];
     for (i, gaps) in gaps.into_iter().enumerate() {
-        // Delta has a kink where exercise begins, and errors are largest there.
-        let (what, limit) = [("price", 2e-4), ("delta", 1e-2)][i % 2];
-        gaps.check(&format!("American {what}, {}", names[i / 2]), limit);
+        let (name, limits) = methods[i / 2];
+        let what = ["price", "delta"][i % 2];
+        gaps.check(&format!("American {what}, {name}"), limits[i % 2]);
     }
 }
 

@@ -4,9 +4,8 @@
 //! cargo run --release --example quickstart
 //! ```
 
-use options_pricer::finite_difference::{self, Grid};
-use options_pricer::tree::{self, TreeKind};
-use options_pricer::{black_scholes, implied_vol, monte_carlo, Market, McConfig, Style, Vanilla};
+use options_pricer::american::American;
+use options_pricer::{black_scholes, implied_vol, monte_carlo, Market, McConfig, Vanilla};
 
 fn main() -> options_pricer::Result<()> {
     let market = Market::new(100.0, 0.05, 0.02, 0.25);
@@ -18,13 +17,12 @@ fn main() -> options_pricer::Result<()> {
     println!("  delta        {:.4}", greeks.delta);
     println!("  one day      {:.4}", greeks.theta / 365.0);
 
-    let american = tree::price(&market, &put, Style::American, TreeKind::LeisenReimer, 1001)?;
-    println!("American put   {:.4}", american.price);
-    println!("  early exercise is worth {:.4}", american.price - european);
-
-    let grid = finite_difference::solve(&market, &put, Style::American, Grid::default())?;
-    if let Some(today) = grid.exercise_boundary.last() {
-        println!("  exercise now if the spot is below {:.2}", today.spot);
+    let american = American::new(&market, &put)?;
+    let price = american.at(market.spot)?.price;
+    println!("American put   {price:.4}");
+    println!("  early exercise is worth {:.4}", price - european);
+    if let Some(level) = american.boundary(put.expiry) {
+        println!("  exercise now if the spot is below {level:.2}");
     }
 
     let simulated = monte_carlo::american(&market, &put, &McConfig::default())?;

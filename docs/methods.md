@@ -31,6 +31,30 @@ A tree replaces the continuous path by $n$ up-or-down moves and works backwards 
 - **Cox-Ross-Rubinstein** uses $u = e^{\sigma\sqrt{\Delta t}}$ and $d = 1/u$. The error shrinks like $1/n$ and jumps about, because the strike falls at a different place between the final nodes as $n$ changes.
 - **Leisen-Reimer** chooses the moves so that the tree is centred on the strike. For European options the error falls smoothly like $1/n^2$. For American options the early-exercise error dominates and the gain is smaller.
 
+## American options from their exercise boundary
+
+An American put should be exercised once the spot falls to some level $B(\tau)$, which depends only on the time $\tau$ left. Below it the holder earns interest on the strike and gives up dividends on the share. The right to exercise is worth exactly that income, discounted, over the time spent below the boundary (Kim):
+
+```math
+V(S, T) = P_{\text{European}}(S, T) + \int_0^T \Big( rK e^{-rs} N(-d_2) - qS e^{-qs} N(-d_1) \Big)\, ds ,
+```
+
+where $d_1$ and $d_2$ are taken with time $s$ and strike $B(T-s)$. The only unknown is the boundary. At $S = B(T)$ the option is worth exactly $K - B(T)$, which turns the formula into an equation for the whole curve.
+
+Andersen, Lake and Offengenden showed that very few unknowns are enough if they are chosen well:
+
+- **The curve.** Near expiry $B$ leaves its starting level, $\min(K, rK/q)$, too steeply for a polynomial. The squared distance $`\ln^2(B(0)/B(\tau))`$ as a function of $\sqrt\tau$ does not, and 16 values at Chebyshev points describe it.
+- **The integral.** With $s = T\sin^2\theta$, both $\sqrt s$ and $\sqrt{T-s}$ are smooth, so 24 Gauss-Legendre points do.
+- **The solution.** Newton's method solves the 16 equations together, with exact derivatives. A step that makes matters worse is halved, and a level that has to fall is divided rather than reduced, so it cannot cross zero.
+
+A call is a put with the spot and strike swapped, and the interest rate and dividend yield swapped (McDonald and Schroder), so only puts are solved.
+
+Delta and gamma come from the same integral, and theta from the Black-Scholes equation. The prices are smooth enough that small differences give the other Greeks.
+
+On 1,500 random contracts the prices differ from QuantLib's high-precision engine by $`4 \times 10^{-11}`$ of the spot or strike in the typical case and $`2 \times 10^{-8}`$ in the worst. A tree with 1,001 steps takes four times as long and is typically off by $10^{-6}$.
+
+If the interest rate is negative and the dividend yield lower still, a put is exercised between two levels rather than below one. The method refuses that case, and implied volatility falls back on a tree.
+
 ## Finite differences
 
 In $x = \ln S$ the equation has constant coefficients, so it is solved on an even grid in $x$, stepping back from expiry with the Crank-Nicolson scheme. Five details matter:
@@ -51,7 +75,7 @@ V(S, t^-) = V(S - D, t^+) .
 
 The solver stops on each date, reads the value at $S - D$ by cubic interpolation, checks for exercise, and restarts with implicit half steps. This is why a call can be worth exercising just before a dividend, while a call on a stock without dividends never is, unless the interest rate is negative.
 
-### The exercise boundary
+### The boundary on the grid
 
 Just beyond the boundary $`S^*`$ the time value grows like $`(S - S^*)^2`$. Its square root is therefore nearly a straight line, and extending that line to zero locates $`S^*`$ between two nodes.
 

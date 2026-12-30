@@ -4,7 +4,7 @@
 //! cargo run --release --example charts
 //! ```
 
-use options_pricer::finite_difference::{self, Grid};
+use options_pricer::american::American;
 use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{black_scholes, chain, heston, Market, McConfig, Style, Vanilla};
@@ -160,14 +160,12 @@ fn convergence() -> Result<(), Box<dyn Error>> {
 fn exercise_boundary() -> Result<(), Box<dyn Error>> {
     let m = Market::new(40.0, 0.06, 0.0, 0.2);
     let o = Vanilla::put(40.0, 1.0);
-    // Finer than the default so the line is smooth.
-    let grid = Grid {
-        space: 6400,
-        time: 800,
-    };
-    let s = finite_difference::solve(&m, &o, Style::American, grid)?;
-    let mut points = vec![(0.0, 40.0)];
-    points.extend(s.exercise_boundary.iter().map(|b| (b.time_left, b.spot)));
+    let put = American::new(&m, &o)?;
+    // Closer together near expiry, where the line is steepest.
+    let points: Vec<_> = (0..=200)
+        .map(|i| (i as f64 / 200.0).powi(2))
+        .filter_map(|left| Some((left, put.boundary(left)?)))
+        .collect();
     let mut c = Chart::new(
         "When to exercise an American put early",
         "Strike 40, volatility 20%, interest rate 6%, no dividend",

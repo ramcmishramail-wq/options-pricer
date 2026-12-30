@@ -1,5 +1,6 @@
 //! Implied volatility: the volatility at which a model matches a quoted price.
 
+use crate::american;
 use crate::black_scholes::price_unchecked;
 use crate::math::norm_pdf;
 use crate::tree::{self, TreeKind};
@@ -94,9 +95,11 @@ pub fn european(m: &Market, o: &Vanilla, quote: f64) -> Result<f64> {
     })
 }
 
-/// Implied volatility of an American option, using a Leisen-Reimer tree with
-/// the given number of steps. The `vol` field of `m` is ignored.
-pub fn american(m: &Market, o: &Vanilla, quote: f64, steps: usize) -> Result<f64> {
+/// Implied volatility of an American option. The `vol` field of `m` is ignored.
+///
+/// Prices come from [`crate::american`], or from a tree for the rare contracts
+/// with two exercise boundaries, which that method refuses.
+pub fn american(m: &Market, o: &Vanilla, quote: f64) -> Result<f64> {
     m.with_vol(0.0).validate()?;
     o.validate()?;
     positive("expiry", o.expiry)?;
@@ -105,20 +108,19 @@ pub fn american(m: &Market, o: &Vanilla, quote: f64, steps: usize) -> Result<f64
         OptionKind::Put => o.strike * m.discount(o.expiry).max(1.0),
     };
     let model = |vol: f64| {
-        tree::price(
-            &m.with_vol(vol),
-            o,
-            Style::American,
-            TreeKind::LeisenReimer,
-            steps,
-        )
-        .map(|r| r.price)
+        let m = m.with_vol(vol);
+        match american::price(&m, o) {
+            Err(PricingError::InvalidInput { .. }) => {
+                tree::price(&m, o, Style::American, TreeKind::LeisenReimer, 1001).map(|r| r.price)
+            }
+            price => price,
+        }
     };
-    // The tree cannot be built for a tiny volatility, so walk down to the
-    // lowest one that works.
+    // Walk down to a volatility that is too low. A tree cannot be built for a
+    // tiny one, and no market quotes 0.01%.
     let mut low = 0.2;
     let mut low_price = model(low)?;
-    while low_price >= quote {
+    while low_price >= quote && low > 1e-4 {
         match model(0.5 * low) {
             Ok(p) => {
                 low *= 0.5;

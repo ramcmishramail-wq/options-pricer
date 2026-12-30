@@ -1,6 +1,7 @@
 //! Independent methods must agree, and prices must obey the relations that
 //! hold whatever the inputs.
 
+use options_pricer::american;
 use options_pricer::asian::{self, Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::black_scholes::{self, digital, DigitalPayout};
@@ -361,7 +362,7 @@ fn impossible_quotes_are_refused() {
             matches!(european, Err(PricingError::NoImpliedVol { .. })),
             "{quote}"
         );
-        let american = implied_vol::american(&m, &o, quote, 101);
+        let american = implied_vol::american(&m, &o, quote);
         assert!(
             matches!(american, Err(PricingError::NoImpliedVol { .. })),
             "{quote}"
@@ -374,16 +375,18 @@ fn american_implied_vol_round_trips() {
     for vol in [0.05, 0.22, 0.9] {
         let m = Market::new(100.0, 0.06, 0.01, vol);
         let o = Vanilla::put(102.0, 0.7);
-        let quote = tree::price(&m, &o, Style::American, TreeKind::LeisenReimer, 201)
-            .unwrap()
-            .price;
-        close(
-            implied_vol::american(&m, &o, quote, 201).unwrap(),
-            vol,
-            1e-8,
-            "American",
-        );
+        let quote = american::price(&m, &o).unwrap();
+        let found = implied_vol::american(&m, &o, quote).unwrap();
+        close(found, vol, 1e-8, "American");
     }
+    // With rates like these a put has two exercise boundaries, which only the
+    // trees can price.
+    let m = Market::new(100.0, -0.01, -0.03, 0.2);
+    let o = Vanilla::put(100.0, 1.0);
+    assert!(american::price(&m, &o).is_err());
+    let quote = tree::price(&m, &o, Style::American, TreeKind::LeisenReimer, 1001).unwrap();
+    let found = implied_vol::american(&m, &o, quote.price).unwrap();
+    close(found, 0.2, 1e-8, "two boundaries");
 }
 
 const PARAMS: HestonParams = HestonParams {

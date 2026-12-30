@@ -1,5 +1,6 @@
 //! Command-line front end for the library.
 
+use options_pricer::american::{self, American};
 use options_pricer::asian::{Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::finite_difference::{self, CashDividend, Grid};
@@ -23,9 +24,9 @@ USAGE
   optpricer <command> [--name value]...
 
 COMMANDS
-  price     Price one option            --method bs|lr|crr|fd|mc
+  price     Price one option            --method bs|boundary|lr|crr|fd|mc
                                         --cash-dividends 0.25:1.50,0.75:1.50
-  greeks    Sensitivities of a European option
+  greeks    Sensitivities, and for an American option when to exercise
   iv        Implied volatility          --price <quote>
   compare   Price one option with every method side by side
   barrier   Knock-in or knock-out       --barrier down-in|down-out|up-in|up-out
@@ -234,7 +235,7 @@ fn cmd_price(mut a: Args) -> CliResult<String> {
     let default = match style {
         _ if !dividends.is_empty() => "fd",
         Style::European => "bs",
-        Style::American => "lr",
+        Style::American => "boundary",
     };
     let method = a.text("method").unwrap_or_else(|| default.into());
     if !dividends.is_empty() && method != "fd" {
@@ -243,9 +244,14 @@ fn cmd_price(mut a: Args) -> CliResult<String> {
     let line = match method.as_str() {
         "bs" if style == Style::American => {
             return Err(
-                "there is no closed form for American options: use lr, crr, fd or mc".into(),
+                "there is no closed form for American options: use boundary, lr, crr, fd or mc"
+                    .into(),
             )
         }
+        "boundary" if style == Style::European => {
+            return Err("--method boundary needs --style american".into())
+        }
+        "boundary" => format!("{:.6}", american::price(&m, &o).map_err(say)?),
         "bs" => format!("{:.6}", black_scholes::price(&m, &o).map_err(say)?),
         "lr" | "crr" => {
             let kind = if method == "lr" {
@@ -272,7 +278,11 @@ fn cmd_price(mut a: Args) -> CliResult<String> {
             };
             simulated(&r.map_err(say)?)
         }
-        other => return Err(format!("--method: `{other}` is not bs, lr, crr, fd or mc")),
+        other => {
+            return Err(format!(
+                "--method: `{other}` is not bs, boundary, lr, crr, fd or mc"
+            ))
+        }
     };
     a.finish()?;
     Ok(line + "\n")
@@ -305,11 +315,26 @@ fn greeks_table(g: &Greeks) -> String {
 }
 
 fn cmd_greeks(mut a: Args) -> CliResult<String> {
-    let (m, o) = (a.market_with_vol()?, a.option()?);
+    let (m, o, style) = (a.market_with_vol()?, a.option()?, a.style()?);
     a.finish()?;
-    let price = black_scholes::price(&m, &o).map_err(say)?;
-    let g = black_scholes::greeks(&m, &o).map_err(say)?;
-    Ok(format!("{:<8}{price:>12.6}\n{}", "price", greeks_table(&g)))
+    let (price, g) = match style {
+        Style::European => (black_scholes::price(&m, &o), black_scholes::greeks(&m, &o)),
+        Style::American => (american::price(&m, &o), american::greeks(&m, &o)),
+    };
+    let table = greeks_table(&g.map_err(say)?);
+    let mut out = format!("{:<8}{:>12.6}\n{table}", "price", price.map_err(say)?);
+    if style == Style::American {
+        let solved = American::new(&m, &o).map_err(say)?;
+        let side = match o.kind {
+            OptionKind::Call => "above",
+            OptionKind::Put => "below",
+        };
+        let _ = match solved.boundary(o.expiry) {
+            Some(spot) => writeln!(out, "\nExercise at once if the spot is {side} {spot:.4}."),
+            None => writeln!(out, "\nExercising early never pays."),
+        };
+    }
+    Ok(out)
 }
 
 fn cmd_iv(mut a: Args) -> CliResult<String> {
@@ -317,7 +342,7 @@ fn cmd_iv(mut a: Args) -> CliResult<String> {
     let quote = a.number("price")?;
     let vol = match style {
         Style::European => implied_vol::european(&m, &o, quote),
-        Style::American => implied_vol::american(&m, &o, quote, a.count_or("steps", 501)?),
+        Style::American => implied_vol::american(&m, &o, quote),
     }
     .map_err(say)?;
     a.finish()?;
@@ -328,22 +353,29 @@ fn cmd_compare(mut a: Args) -> CliResult<String> {
     let (m, o, style) = (a.market_with_vol()?, a.option()?, a.style()?);
     let config = a.simulation()?;
     a.finish()?;
+    let european = black_scholes::price(&m, &o).map_err(say)?;
+    let best = match style {
+        Style::European => ("Black-Scholes", Ok(european)),
+        Style::American => ("Exercise boundary", american::price(&m, &o)),
+    };
+    let on_tree = |kind| tree::price(&m, &o, style, kind, 1001).map(|r| r.price);
+    let on_grid = finite_difference::price(&m, &o, style, Grid::default()).map(|r| r.price);
     let mut out = String::new();
-    if style == Style::European {
-        let p = black_scholes::price(&m, &o).map_err(say)?;
-        let _ = writeln!(out, "{:<28}{p:.6}", "Black-Scholes");
-    }
-    for (name, kind) in [
-        ("Leisen-Reimer tree", TreeKind::LeisenReimer),
-        ("Cox-Ross-Rubinstein tree", TreeKind::CoxRossRubinstein),
+    for (name, price) in [
+        best,
+        ("Leisen-Reimer tree", on_tree(TreeKind::LeisenReimer)),
+        (
+            "Cox-Ross-Rubinstein tree",
+            on_tree(TreeKind::CoxRossRubinstein),
+        ),
+        ("Finite differences", on_grid),
     ] {
-        let p = tree::price(&m, &o, style, kind, 1001).map_err(say)?.price;
-        let _ = writeln!(out, "{name:<28}{p:.6}");
+        let _ = match price {
+            Ok(p) => writeln!(out, "{name:<28}{p:.6}"),
+            // Some methods refuse some rates, and the others still answer.
+            Err(e) => writeln!(out, "{name:<28}{e}"),
+        };
     }
-    let p = finite_difference::price(&m, &o, style, Grid::default())
-        .map_err(say)?
-        .price;
-    let _ = writeln!(out, "{:<28}{p:.6}", "Finite differences");
     let r = match style {
         Style::European => monte_carlo::european(&m, &o, &config),
         Style::American => monte_carlo::american(&m, &o, &config),
