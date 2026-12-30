@@ -13,7 +13,11 @@ fn chain(spot: f64, rate: f64, dividend: f64, expiry: f64, strikes: &[f64]) -> V
         let m = Market::new(spot, rate, dividend, vol);
         for option in [Vanilla::call(strike, expiry), Vanilla::put(strike, expiry)] {
             let price = black_scholes::price(&m, &option).unwrap();
-            quotes.push(Quote { option, price });
+            quotes.push(Quote {
+                option,
+                price,
+                error: 0.0,
+            });
         }
     }
     quotes
@@ -107,10 +111,12 @@ fn two_pairs_are_enough_but_say_nothing_about_the_error() {
     quotes.push(Quote {
         option: Vanilla::call(60.0, 1.0),
         price: 3.0,
+        error: 0.0,
     });
     quotes.push(Quote {
         option: Vanilla::put(50.0, 2.0),
         price: 4.0,
+        error: 0.0,
     });
     let found = Parity::fit(50.0, &quotes).unwrap();
     assert_eq!(found.expiries.len(), 1);

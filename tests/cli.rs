@@ -95,7 +95,7 @@ fn sample_surface_has_no_arbitrage() {
 fn sample_chain_is_fitted() {
     let out = ok("smile --file data/sample_chain.csv --spot 100");
     assert!(out.contains("Heston fit"), "{out}");
-    assert!(!out.contains("skipped"), "{out}");
+    assert!(!out.contains("wrong"), "{out}");
 }
 
 #[test]
@@ -109,19 +109,37 @@ fn rates_are_read_from_the_quotes() {
     let found = ok(&format!("surface {file}"));
     let given = ok(&format!("surface {file} --rate 4% --dividend 1%"));
     assert!(found.starts_with(note), "{found}");
-    assert!(found.contains("20.84% / 21.19%") && given.contains("20.84% / 21.19%"));
+    assert!(found.contains("20.85% / 21.20%") && given.contains("20.85% / 21.20%"));
 
-    // An old price, and a list without pairs.
+    // An old price, an impossible one, and a list without pairs.
     let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
     let old = temporary(
         "old.csv",
-        &sample.replace("put,95,0.5,3.38", "put,95,0.5,3.98"),
+        &sample
+            .replace("put,95,0.5,3.38", "put,95,0.5,3.98")
+            .replace("call,110,0.25,0.78", "call,110,0.25,200"),
     );
     let calls: Vec<&str> = sample.lines().filter(|l| !l.starts_with("put")).collect();
     let calls = temporary("calls.csv", &calls.join("\n"));
     let out = ok(&format!("parity --file {old} --spot 100"));
     let warning = "The call and put at 95 for expiry 0.500 are 0.59 out of line";
     assert!(out.contains(warning), "{out}");
+    let out = ok(&format!("surface --file {old} --spot 100"));
+    for expected in [
+        "The curves follow 32 of the 66 quotes. Another 32 are in the money",
+        "The put 95 for expiry 0.500 looks old or wrong: 3.98 means 24.67% volatility",
+        "The call 110 for expiry 0.250 cannot be worth 200 at any volatility.",
+    ] {
+        assert!(out.contains(expected), "no `{expected}` in {out}");
+    }
+    let out = ok(&format!("smile --file {old} --spot 100"));
+    for expected in [
+        "looks old or wrong",
+        "no volatility explains",
+        "in the money",
+    ] {
+        assert!(out.contains(&format!("  not used: {expected}")), "{out}");
+    }
     fails(
         &format!("parity --file {calls} --spot 100"),
         "at least 2 for one expiry",

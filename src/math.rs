@@ -270,6 +270,12 @@ pub fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     rule
 }
 
+/// The value that a `share` of the others, between 0 and 1, lie below.
+pub(crate) fn quantile(mut values: Vec<f64>, share: f64) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[(share * values.len() as f64) as usize]
+}
+
 /// Solves `a x = b` by Gaussian elimination with partial pivoting.
 /// Returns `None` when the matrix is singular to working precision.
 pub fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {

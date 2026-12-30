@@ -503,6 +503,7 @@ fn heston_calibration_recovers_known_parameters() {
                 strike,
                 expiry,
                 vol,
+                error: 0.0,
             });
         }
     }

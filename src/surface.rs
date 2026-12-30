@@ -32,6 +32,33 @@ pub struct Svi {
     pub s: f64,
 }
 
+/// A volatility for a curve to follow, at log-moneyness `k`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Target {
+    pub k: f64,
+    pub vol: f64,
+    pub weight: f64,
+}
+
+impl Target {
+    /// How far a curve is above it, times its weight.
+    pub fn miss(&self, svi: &Svi, expiry: f64) -> f64 {
+        self.weight * ((svi.total_variance(self.k).0 / expiry).sqrt() - self.vol)
+    }
+}
+
+/// Where the search for a curve stands: the parameters on scales without limits.
+type Search = [f64; 5];
+
+/// The best curve that a search has found.
+pub(crate) struct Fitted {
+    pub svi: Svi,
+    /// Typical distance from the targets, each counted by its weight.
+    pub rmse: f64,
+    /// Another search can start here.
+    pub end: Search,
+}
+
 impl Svi {
     /// Total variance and its first two derivatives at log-moneyness `k`.
     pub fn total_variance(&self, k: f64) -> (f64, f64, f64) {
@@ -44,47 +71,71 @@ impl Svi {
         )
     }
 
-    /// Fits a curve to (log-moneyness, total variance) points.
-    ///
-    /// The minimum variance is kept above zero. The search starts from several
-    /// shapes and the best result wins, because the problem has local minima.
-    fn fit(points: &[(f64, f64)], expiry: f64) -> Result<(Svi, f64)> {
-        let decode = |x: &[f64; 5]| {
-            let (b, rho, s) = (x[1].exp(), x[2].tanh(), x[4].exp());
-            Svi {
-                a: x[0].exp() - b * s * (1.0 - rho * rho).sqrt(),
-                b,
-                rho,
-                m: x[3],
-                s,
-            }
-        };
-        // Compare volatilities, not variances, so the error has a clear unit.
-        let residuals = |x: &[f64; 5]| {
-            let svi = decode(x);
-            Ok(points
-                .iter()
-                .map(|&(k, w)| (svi.total_variance(k).0 / expiry).sqrt() - (w / expiry).sqrt())
-                .collect())
-        };
-        let lowest = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let mut best: Option<(Svi, f64)> = None;
+    /// The lowest total variance is kept above zero.
+    fn decode(x: &Search) -> Svi {
+        let (b, rho, s) = (x[1].exp(), x[2].tanh(), x[4].exp());
+        Svi {
+            a: x[0].exp() - b * s * (1.0 - rho * rho).sqrt(),
+            b,
+            rho,
+            m: x[3],
+            s,
+        }
+    }
+
+    /// Several shapes to start from, because the search can end in a dead end.
+    fn starts(targets: &[Target], expiry: f64) -> Vec<Search> {
+        let vol = targets.iter().map(|t| t.vol).fold(f64::INFINITY, f64::min);
+        let lowest = vol * vol * expiry;
+        let mut starts = Vec::new();
         for shift in [-0.1, 0.0, 0.1, 0.3] {
             for roundness in [0.05_f64, 0.2] {
-                let start = [
+                starts.push([
                     (0.9 * lowest).ln(),
                     (0.5 * lowest / roundness).ln(),
                     -0.3,
                     shift,
                     roundness.ln(),
-                ];
-                let fit = least_squares(start, residuals)?;
-                if best.map_or(true, |(_, rmse)| fit.rmse < rmse) {
-                    best = Some((decode(&fit.x), fit.rmse));
-                }
+                ]);
             }
         }
-        best.ok_or_else(|| invalid("number of quotes", 0.0, "at least 5 for each expiry"))
+        starts
+    }
+
+    /// Finds the curve closest to the targets. A short search from each start
+    /// shows which one is worth following to the end.
+    pub(crate) fn fit(targets: &[Target], expiry: f64) -> Result<Fitted> {
+        let starts = Svi::starts(targets, expiry);
+        let first = Svi::search(&starts, 30, targets, expiry)?;
+        Svi::fit_from(first.end, targets, expiry)
+    }
+
+    /// The same, but starting from where another search has ended.
+    pub(crate) fn fit_from(start: Search, targets: &[Target], expiry: f64) -> Result<Fitted> {
+        Svi::search(&[start], 200, targets, expiry)
+    }
+
+    fn search(starts: &[Search], steps: usize, targets: &[Target], expiry: f64) -> Result<Fitted> {
+        // Compare volatilities, not variances, so the error has a clear unit.
+        let residuals = |x: &Search| {
+            let svi = Svi::decode(x);
+            Ok(targets.iter().map(|t| t.miss(&svi, expiry)).collect())
+        };
+        let mut best: Option<(f64, Search)> = None;
+        for &start in starts {
+            let fit = least_squares(start, steps, residuals)?;
+            if best.map_or(true, |(rmse, _)| fit.rmse < rmse) {
+                best = Some((fit.rmse, fit.x));
+            }
+        }
+        let (rmse, end) =
+            best.ok_or_else(|| invalid("number of quotes", 0.0, "at least 5 for each expiry"))?;
+        let weights: f64 = targets.iter().map(|t| t.weight * t.weight).sum();
+        Ok(Fitted {
+            svi: Svi::decode(&end),
+            rmse: rmse * (targets.len() as f64 / weights).sqrt(),
+            end,
+        })
     }
 }
 
@@ -93,7 +144,8 @@ impl Svi {
 pub struct Slice {
     pub expiry: f64,
     pub svi: Svi,
-    /// Root-mean-square fitting error in volatility.
+    /// Typical (root-mean-square) distance between the curve and the quotes, in
+    /// volatility. Quotes count by how exact they are.
     pub rmse: f64,
 }
 
@@ -135,6 +187,10 @@ impl Point {
 impl Surface {
     /// Fits one curve for each expiry found in the quotes. Every expiry needs
     /// at least five strikes. The `vol` field of `m` is ignored.
+    ///
+    /// The curves follow every quote, so a wrong price bends them. For prices
+    /// from a real market, [`chain::screen`](crate::chain::screen) first picks
+    /// the quotes worth following.
     pub fn fit(m: &Market, quotes: &[VolQuote]) -> Result<Self> {
         let market = m.with_vol(0.0);
         market.validate()?;
@@ -143,6 +199,7 @@ impl Surface {
             positive("strike", q.strike)?;
             positive("expiry", q.expiry)?;
             positive("vol", q.vol)?;
+            non_negative("error", q.error)?;
         }
         quotes.sort_by(|a, b| a.expiry.total_cmp(&b.expiry));
         let mut slices = Vec::new();
@@ -152,11 +209,13 @@ impl Surface {
             let count = rest.iter().take_while(|q| q.expiry == expiry).count();
             let (group, others) = rest.split_at(count);
             rest = others;
-            let points: Vec<(f64, f64)> = group
+            let forward = market.forward(expiry);
+            let targets: Vec<Target> = group
                 .iter()
-                .map(|q| {
-                    let k = (q.strike / market.forward(expiry)).ln();
-                    (k, q.vol * q.vol * expiry)
+                .map(|q| Target {
+                    k: (q.strike / forward).ln(),
+                    vol: q.vol,
+                    weight: q.weight(),
                 })
                 .collect();
             let mut strikes: Vec<f64> = group.iter().map(|q| q.strike).collect();
@@ -169,7 +228,7 @@ impl Surface {
                     "at least 5",
                 ));
             }
-            let (svi, rmse) = Svi::fit(&points, expiry)?;
+            let Fitted { svi, rmse, .. } = Svi::fit(&targets, expiry)?;
             slices.push(Slice { expiry, svi, rmse });
         }
         if slices.is_empty() {

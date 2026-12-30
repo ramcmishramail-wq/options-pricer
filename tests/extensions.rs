@@ -155,6 +155,7 @@ fn heston_quotes(m: &Market) -> Vec<VolQuote> {
                 strike,
                 expiry,
                 vol,
+                error: 0.0,
             });
         }
     }
@@ -266,6 +267,7 @@ fn surface_needs_enough_strikes() {
             strike: 90.0 + 5.0 * i as f64,
             expiry: 1.0,
             vol: 0.2,
+            error: 0.0,
         })
         .collect();
     assert!(Surface::fit(&m, &quotes).is_err());

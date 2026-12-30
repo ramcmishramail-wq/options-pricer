@@ -1106,8 +1106,13 @@ function showQuotes() {
   const spot = read("chainSpot");
   const [rate, dividend] = [read("chainRate") / 100, read("chainDividend") / 100];
   pricer.write_text(typed("chain"));
-  const quotes = rows(pricer.read_chain(spot, rate, dividend), 5).map(
-    ([put, strike, years, price, vol]) => ({ put, strike, years, price, vol }),
+  const quotes = rows(pricer.read_chain(spot, rate, dividend), 6).map(
+    ([put, strike, years, price, vol, role]) => ({
+      ...{ put, strike, years, price, vol },
+      used: role === 0,
+      spare: role === 1,
+      wrong: role === 2,
+    }),
   );
   if (!quotes.length) throw new PricingError("there are no quotes under the header");
 
@@ -1126,9 +1131,9 @@ function showQuotes() {
 
   const parity = readRates(spot);
   const good = quotes.filter((q) => Number.isFinite(q.vol));
-  const bad = quotes.filter((q) => !Number.isFinite(q.vol));
+  const used = quotes.filter((q) => q.used);
   const expiries = [...new Set(quotes.map((q) => q.years))].sort((a, b) => a - b);
-  const off = Math.max(...good.map((q) => Math.abs(q.vol - q.fitted)));
+  const off = used.map((q) => 100 * Math.abs(q.vol - q.fitted)).sort((a, b) => a - b);
   // Volatility points between a call and its put, for the pair in the middle.
   const twin = (q) =>
     good.find((p) => p.put && p.strike === q.strike && p.years === q.years);
@@ -1149,7 +1154,7 @@ function showQuotes() {
   headline(
     problem
       ? `${plural(quotes.length, "quote")} read, but no curve fits yet`
-      : `The curves fit ${plural(good.length, "quote")} to within ${decimals(100 * off, 2)} points`,
+      : `${expiries.length > 1 ? "The curves come" : "The curve comes"} within ${decimals(off[Math.ceil(0.9 * off.length) - 1], 2)} points of 9 quotes in 10`,
     problem ? sentence(problem) : summary,
   );
   showRates(parity);
@@ -1174,19 +1179,22 @@ function showQuotes() {
   expiries.forEach((years, i) => {
     const figure = place.children[i];
     figure.querySelector("figcaption").textContent = duration(years);
-    const here = good.filter((q) => q.years === years).sort((a, b) => a.put - b.put);
+    const here = good.filter((q) => q.years === years);
     const levels = [...new Set(here.map((q) => q.strike))].sort((a, b) => a - b);
     const at = (strike) => here.filter((q) => q.strike === strike);
     draw(figure, {
       x: { min, max, label: "Strike", format: decimals },
       y: { min: Math.max(0, least - room), max: most + room, format: percentAxis },
       lines: [{ points: curves[i], color: "var(--gain)" }],
-      dots: here.map(({ strike, vol, put }) => ({
-        x: strike,
-        y: vol,
-        color: "var(--ink)",
-        ring: put,
-      })),
+      // The faint ones first, so that the others end up on top.
+      dots: here
+        .toSorted((a, b) => b.spare - a.spare || a.put - b.put)
+        .map(({ strike, vol, put, spare, wrong }) => ({
+          x: strike,
+          y: vol,
+          color: wrong ? "var(--loss)" : spare ? "var(--faint)" : "var(--ink)",
+          ring: put,
+        })),
       rows: levels.map((strike) => [
         strike,
         at(strike).find((q) => !q.put)?.vol,
@@ -1202,17 +1210,22 @@ function showQuotes() {
     });
   });
 
-  const checks = bad
-    .slice(0, 4)
-    .map(
-      ({ put, strike, years, price }) =>
-        `No volatility explains ${money(price)} for the ${money(strike)} ${put ? "put" : "call"} in ${duration(years)}. The quote is left out.`,
-    );
-  if (bad.length > 4)
-    checks.push(`The same goes for ${plural(bad.length - 4, "other quote")}.`);
-  if (!bad.length)
-    checks.push("Every price is within the limits a real price must respect.");
-  const { odd } = parity;
+  $("spare-key").hidden = !quotes.some((q) => q.spare);
+  $("wrong-key").hidden = !good.some((q) => q.wrong);
+  const wrong = quotes.filter((q) => q.wrong);
+  const checks = wrong.slice(0, 4).map(({ put, strike, years, price, vol, fitted }) => {
+    const name = `the ${money(strike)} ${put ? "put" : "call"} in ${duration(years)}`;
+    return Number.isFinite(vol)
+      ? `The price of ${name} looks old or wrong, so it is left out: ${money(price)} means ${percent(vol)} volatility, and the curve says ${percent(fitted)}.`
+      : `No volatility explains ${money(price)} for ${name}, so it is left out.`;
+  });
+  if (wrong.length > 4)
+    checks.push(`The same goes for ${plural(wrong.length - 4, "other quote")}.`);
+  if (!wrong.length) checks.push("No price looks old or wrong.");
+  // Where neither of the two is known to be wrong.
+  const odd = parity.odd.filter(
+    ([strike, years]) => !wrong.some((q) => q.strike === strike && q.years === years),
+  );
   for (const [strike, years, gap] of odd.slice(0, 4)) {
     checks.push(
       `The call or the put at ${money(strike)} in ${duration(years)} looks wrong. Together they are ${money(Math.abs(gap))} out of line with the other strikes.`,

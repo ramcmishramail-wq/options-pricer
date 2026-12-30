@@ -10,10 +10,12 @@ pub(crate) struct Fit<const N: usize> {
     pub iterations: usize,
 }
 
-/// Minimises the sum of squared residuals from `x`, with a numerical Jacobian.
-/// An error from `residuals` at a trial point only shortens the step.
+/// Minimises the sum of squared residuals from `x`, with a numerical Jacobian
+/// and no more than `limit` steps. An error from `residuals` at a trial point
+/// only shortens the step.
 pub(crate) fn least_squares<const N: usize>(
     mut x: [f64; N],
+    limit: usize,
     residuals: impl Fn(&[f64; N]) -> Result<Vec<f64>>,
 ) -> Result<Fit<N>> {
     const BUMP: f64 = 1e-5;
@@ -22,7 +24,7 @@ pub(crate) fn least_squares<const N: usize>(
     let mut cost = dot(&r, &r);
     let mut damping = 1e-3;
     let mut iterations = 0;
-    'outer: while iterations < 200 {
+    'outer: while iterations < limit {
         iterations += 1;
         let mut columns = Vec::with_capacity(N);
         for j in 0..N {

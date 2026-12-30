@@ -7,6 +7,7 @@
 //! no binding generator.
 
 use options_pricer::american::{self, American};
+use options_pricer::chain::{self, Verdict};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::parity::Parity;
@@ -15,8 +16,8 @@ use options_pricer::strategy::Strategy;
 use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    black_scholes, chain, heston, implied_vol, monte_carlo, HestonParams, Market, McConfig,
-    OptionKind, PricingError, Style, Vanilla,
+    black_scholes, heston, implied_vol, monte_carlo, HestonParams, Market, McConfig, OptionKind,
+    PricingError, Style, Vanilla,
 };
 use std::cell::RefCell;
 use std::error::Error;
@@ -622,21 +623,28 @@ fn read_input() -> Answer<Vec<chain::Quote>> {
 }
 
 /// Reads the option chain written to [`input_ptr`]. Gives, for each quote, 1 for
-/// a put or 0 for a call, strike, expiry, price and implied volatility. The
-/// volatility is not a number (NaN) when none explains the price.
+/// a put or 0 for a call, strike, expiry, price, implied volatility, and whether
+/// the curve follows it: 0 for yes, 1 for no because it is in the money, 2 for no
+/// because the price looks wrong. The volatility is not a number (NaN) when none
+/// explains the price.
 #[no_mangle]
 pub extern "C" fn read_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
     reply(|| {
         let m = Market::new(spot, rate, dividend, 0.0);
         m.validate()?;
         let quotes = read_input()?;
-        Ok(chain::implied_vols(&m, &quotes)
+        Ok(chain::screen(&m, &quotes)
             .iter()
             .zip(&quotes)
-            .flat_map(|(vol, q)| {
+            .flat_map(|(verdict, q)| {
                 let put = f64::from(u8::from(q.option.kind == OptionKind::Put));
-                let vol = vol.as_ref().map_or(f64::NAN, |v| v.vol);
-                [put, q.option.strike, q.option.expiry, q.price, vol]
+                let vol = verdict.vol().map_or(f64::NAN, |v| v.vol);
+                let place = match verdict {
+                    Verdict::Used(_) => 0.0,
+                    Verdict::Spare(_) => 1.0,
+                    Verdict::Odd(_) | Verdict::Impossible(_) => 2.0,
+                };
+                [put, q.option.strike, q.option.expiry, q.price, vol, place]
             })
             .collect())
     })
@@ -677,18 +685,18 @@ pub extern "C" fn chain_suspects(spot: f64) -> i32 {
     })
 }
 
-/// Fits a volatility curve to each expiry of the same chain, without the quotes
-/// that no volatility explains. Gives the expiry and fitting error of each.
+/// Fits a volatility curve to each expiry of the same chain. Gives the expiry
+/// and the typical fitting error of each.
 #[no_mangle]
 pub extern "C" fn fit_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
     reply(|| {
         SURFACE.with(|s| *s.borrow_mut() = None);
         let m = Market::new(spot, rate, dividend, 0.0);
-        let quotes: Vec<_> = chain::implied_vols(&m, &read_input()?)
-            .into_iter()
-            .flatten()
+        let used: Vec<_> = chain::screen(&m, &read_input()?)
+            .iter()
+            .filter_map(Verdict::used)
             .collect();
-        let surface = Surface::fit(&m, &quotes)?;
+        let surface = Surface::fit(&m, &used)?;
         let summary = surface
             .slices()
             .iter()

@@ -181,6 +181,15 @@ w(k) = a + b\left(\rho (k - m) + \sqrt{(k-m)^2 + s^2}\right).
 
 It has straight wings, as theory requires, and five parameters that each do something visible. Between expiries $w$ is interpolated linearly at fixed $k$.
 
+**Which quotes to follow.** A curve is only as good as the prices behind it, and least squares lets one bad price bend the whole curve. So the library chooses the quotes first:
+
+1. At each strike the option out of the money counts. The other one costs mostly what it would pay at once, and the part that depends on volatility is small beside the gap between its buying and selling price.
+2. If a curve passes within a fifth of a volatility point of all these quotes, nothing is wrong and it stops here.
+3. If not, a first curve is drawn through the middle one of every three neighbours, or up to eleven in a long list, which a few wrong prices cannot move far. The ends follow Tukey's rule. Strikes whose call and put contradict each other stay out for now.
+4. Every quote is compared with the curve. Seven in ten distances are taken as ordinary, and a quote more than four times as far off as the largest of these is left out. If the other option at that strike fits, it steps in. The curve is fitted again, and this repeats until the same quotes stay out.
+
+The distance is in volatility, times a weight that falls once a price is vague. If a price can be off by $e$, its volatility can be off by about $u = e/\text{vega}$, and the weight is $h/\sqrt{h^2 + u^2}$ with $h$ a fifth of a point. For $e$ the library takes half the gap between the buying and selling price, or half the step that prices are rounded to if that is all it knows. The same weights apply when the curve or the Heston model is fitted.
+
 **Butterfly arbitrage** means a negative probability somewhere. It is absent when
 
 ```math

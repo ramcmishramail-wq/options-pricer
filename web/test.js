@@ -128,14 +128,17 @@ test("trees converge", () => {
 test("the sample quotes give a clean surface", async () => {
   pricer.write_text(await file("sample_chain.csv").then(String));
   const quotes = pricer.read_chain(100, 0.04, 0.01);
-  assert.equal(quotes.length, 5 * 66);
+  assert.equal(quotes.length, 6 * 66);
   assert.ok(quotes.every(Number.isFinite));
+  // At each strike, only the option out of the money counts.
+  assert.equal(quotes.filter((v, i) => i % 6 === 5 && v === 0).length, 33);
+  assert.equal(quotes.filter((v, i) => i % 6 === 5 && v === 1).length, 33);
   const slices = pricer.fit_chain(100, 0.04, 0.01);
   assert.deepEqual([slices[0], slices[2], slices[4]], [0.25, 0.5, 1]);
   for (const i of [1, 3, 5]) assert.ok(slices[i] < 2e-3);
   assert.deepEqual(pricer.surface_arbitrage(), []);
   const [strike, vol] = pricer.surface_curve(0.25, 100, 100, 1);
-  close(vol, quotes[10 * 5 + 4], 2e-3, `volatility at ${strike}`);
+  close(vol, quotes[10 * 6 + 4], 2e-3, `volatility at ${strike}`);
 });
 
 test("calls and puts give the rates away", async () => {
@@ -204,7 +207,7 @@ const VIEWS = {
   strategy: /This iron condor makes money between 90\.72 and 109\.28/,
   hedging: /Hedged daily, 9 results in 10 fall between .1\.\d\d and 0\.\d\d/,
   smile: /Low strikes carry 25% volatility, high strikes 14%/,
-  quotes: /The curves fit 66 quotes to within 0\.35 points/,
+  quotes: /The curves come within 0\.\d\d points of 9 quotes in 10/,
   methods: /Five methods agree to within 0\.00\d/,
 };
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(

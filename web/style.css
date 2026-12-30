@@ -3,6 +3,7 @@
   --page: light-dark(#ffffff, #0d1416);
   --ink: light-dark(#14161a, #e9eeee);
   --soft: light-dark(#5a6268, #9fb0b1);
+  --faint: light-dark(#b4babd, #4d5b5e);
   --rule: light-dark(#dde2e3, #263336);
   --band: light-dark(#0b5d63, #0a3d42);
   --on-band: #ffffff;

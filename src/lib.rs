@@ -16,7 +16,7 @@
 //! | [`strategy`] | multi-leg positions |
 //! | [`surface`] | SVI volatility surface, arbitrage checks, local volatility |
 //! | [`hedging`] | profit and loss of a delta hedge run in discrete steps |
-//! | [`chain`] | quotes from CSV to a volatility smile |
+//! | [`chain`] | quotes from CSV to volatilities, without the old and wrong ones |
 //! | [`parity`] | interest rate, dividends and forward prices behind the quotes |
 //! | [`portfolio`] | risk of a whole book, and where its profit came from |
 

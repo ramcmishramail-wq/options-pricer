@@ -12,7 +12,9 @@ use crate::math::{gauss_legendre, norm_cdf, Complex};
 use crate::monte_carlo::{run, McConfig, McResult};
 use crate::optimize::least_squares;
 use crate::rng::Rng;
-use crate::types::{invalid, positive, Market, OptionKind, PricingError, Result, Vanilla};
+use crate::types::{
+    invalid, non_negative, positive, Market, OptionKind, PricingError, Result, Vanilla,
+};
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
@@ -261,13 +263,28 @@ pub struct VolQuote {
     pub strike: f64,
     pub expiry: f64,
     pub vol: f64,
+    /// How far the true volatility may be from `vol`. 0 if it is exact.
+    pub error: f64,
 }
+
+impl VolQuote {
+    /// How much the quote counts in a fit, up to 1. An error far below a fifth
+    /// of a volatility point makes no difference, because no smooth curve gets
+    /// that close to real quotes.
+    pub(crate) fn weight(&self) -> f64 {
+        VOL_DETAIL / VOL_DETAIL.hypot(self.error)
+    }
+}
+
+/// The smallest difference in volatility worth fitting.
+pub(crate) const VOL_DETAIL: f64 = 0.002;
 
 /// Result of [`calibrate`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Calibration {
     pub params: HestonParams,
-    /// Root-mean-square error in volatility (0.001 is a tenth of a point).
+    /// Typical (root-mean-square) error in volatility, where 0.001 is a tenth of
+    /// a point. Quotes count by how exact they are.
     pub rmse: f64,
     pub iterations: usize,
 }
@@ -291,10 +308,11 @@ pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
             let o = Vanilla::call(q.strike, q.expiry);
             let market = m.with_vol(q.vol);
             let vega = black_scholes::greeks(&market, &o)?.vega;
+            non_negative("error", q.error)?;
             Ok((
                 o,
                 black_scholes::price(&market, &o)?,
-                vega.max(1e-4 * m.spot),
+                q.weight() / vega.max(1e-4 * m.spot),
             ))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -310,7 +328,7 @@ pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
         let params = decode(x);
         targets
             .iter()
-            .map(|(o, target, vega)| Ok((price(m, &params, o)? - target) / vega))
+            .map(|(o, target, scale)| Ok(scale * (price(m, &params, o)? - target)))
             .collect()
     };
     let mean_var = quotes.iter().map(|q| q.vol * q.vol).sum::<f64>() / quotes.len() as f64;
@@ -321,10 +339,11 @@ pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
         0.5_f64.ln(),
         (-0.5_f64).atanh(),
     ];
-    let fit = least_squares(start, residuals)?;
+    let fit = least_squares(start, 200, residuals)?;
+    let weights: f64 = quotes.iter().map(|q| q.weight().powi(2)).sum();
     Ok(Calibration {
         params: decode(&fit.x),
-        rmse: fit.rmse,
+        rmse: fit.rmse * (quotes.len() as f64 / weights).sqrt(),
         iterations: fit.iterations,
     })
 }

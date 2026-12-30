@@ -15,7 +15,8 @@
 //! All of this needs European options. An American put is worth more than the
 //! rule says, because it may be exercised early.
 
-use crate::chain::Quote;
+use crate::chain::{tick, Quote};
+use crate::math::quantile;
 use crate::types::{invalid, non_negative, positive, OptionKind, Result, Vanilla};
 
 /// What a chain of quotes says about interest and dividends.
@@ -75,7 +76,7 @@ impl Parity {
     /// for strike in [90.0, 100.0, 110.0] {
     ///     for option in [Vanilla::call(strike, 0.5), Vanilla::put(strike, 0.5)] {
     ///         let price = black_scholes::price(&market, &option)?;
-    ///         quotes.push(Quote { option, price });
+    ///         quotes.push(Quote { option, price, error: 0.0 });
     ///     }
     /// }
     /// let found = Parity::fit(100.0, &quotes)?;
@@ -129,9 +130,7 @@ impl Parity {
 
 impl Forward {
     fn fit(spot: f64, expiry: f64, points: &[(f64, f64)], tick: f64) -> Result<Self> {
-        // Rounding alone moves a pair by a step or two, and a ten-thousandth of
-        // the spot is too little to matter.
-        let suspects = suspects(points, (3.5 * tick).max(1e-4 * spot));
+        let suspects = suspects(points, smallest_gap(spot, tick));
         let kept: Vec<(f64, f64)> = points
             .iter()
             .zip(&suspects)
@@ -214,6 +213,24 @@ fn differences(quotes: &[Quote], expiry: f64) -> Vec<(f64, f64)> {
     points
 }
 
+/// Strikes at which the call and the put of one expiry contradict each other, so
+/// one of the two prices is probably wrong.
+pub(crate) fn disputed(spot: f64, quotes: &[Quote], expiry: f64) -> Vec<f64> {
+    let points = differences(quotes, expiry);
+    let suspects = suspects(&points, smallest_gap(spot, tick(quotes)));
+    let strikes = points.iter().map(|p| p.0).zip(suspects);
+    strikes
+        .filter(|&(_, suspect)| suspect)
+        .map(|s| s.0)
+        .collect()
+}
+
+/// Rounding alone moves a pair by a step or two, and a ten-thousandth of the
+/// spot is too little to matter.
+fn smallest_gap(spot: f64, tick: f64) -> f64 {
+    (3.5 * tick).max(1e-4 * spot)
+}
+
 /// Marks the points far off the line through the rest. The line has the middle
 /// one of all slopes between two points, which up to a quarter or so of wrong
 /// prices cannot move far (Theil 1950, Sen 1968).
@@ -236,23 +253,4 @@ fn suspects(points: &[(f64, f64)], smallest: f64) -> Vec<bool> {
         .collect();
     let limit = (4.0 * quantile(off.clone(), 0.7)).max(smallest);
     off.iter().map(|&distance| distance > limit).collect()
-}
-
-fn quantile(mut values: Vec<f64>, share: f64) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[(share * values.len() as f64) as usize]
-}
-
-/// The step that every price is a multiple of, or 0 if it is not a usual one.
-fn tick(quotes: &[Quote]) -> f64 {
-    let fits = |&step: &f64| {
-        quotes.iter().all(|q| {
-            let steps = q.price / step;
-            (steps - steps.round()).abs() < 1e-6
-        })
-    };
-    [1.0, 0.5, 0.25, 0.1, 0.05, 0.025, 0.01, 0.005, 0.001]
-        .into_iter()
-        .find(fits)
-        .unwrap_or(0.0)
 }

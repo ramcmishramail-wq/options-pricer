@@ -3,6 +3,7 @@
 use options_pricer::american::{self, American};
 use options_pricer::asian::{Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
+use options_pricer::chain::{self, Verdict};
 use options_pricer::finite_difference::{self, CashDividend, Grid};
 use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::parity::Parity;
@@ -11,8 +12,8 @@ use options_pricer::strategy::{Instrument, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    asian, black_scholes, chain, heston, implied_vol, monte_carlo, Greeks, HestonParams, Market,
-    McConfig, McResult, OptionKind, Style, Vanilla,
+    asian, black_scholes, heston, implied_vol, monte_carlo, Greeks, HestonParams, Market, McConfig,
+    McResult, OptionKind, Style, Vanilla,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -675,26 +676,29 @@ fn read_chain(mut a: Args) -> CliResult<(Market, Vec<chain::Quote>, String)> {
     Ok((m, quotes, note))
 }
 
+fn kind_name(q: &chain::Quote) -> String {
+    format!("{:?}", q.option.kind).to_lowercase()
+}
+
 fn cmd_surface(a: Args) -> CliResult<String> {
     let (m, quotes, note) = read_chain(a)?;
-    let vols: Vec<_> = chain::implied_vols(&m, &quotes)
-        .into_iter()
-        .filter_map(|v| v.ok())
-        .collect();
-    let surface = Surface::fit(&m, &vols).map_err(say)?;
+    let verdicts = chain::screen(&m, &quotes);
+    let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
+    let surface = Surface::fit(&m, &used).map_err(say)?;
 
     let mut out = note;
     let _ = writeln!(
         out,
-        "{:>7}{:>10}{:>9}{:>9}{:>9}{:>9}{:>12}",
-        "expiry", "a", "b", "rho", "m", "s", "vol error"
+        "{:>7}{:>8}{:>10}{:>9}{:>9}{:>9}{:>9}{:>12}",
+        "expiry", "quotes", "a", "b", "rho", "m", "s", "vol error"
     );
     for s in surface.slices() {
         let v = s.svi;
         let _ = writeln!(
             out,
-            "{:>7.3}{:>10.5}{:>9.4}{:>9.4}{:>9.4}{:>9.4}{:>12}",
+            "{:>7.3}{:>8}{:>10.5}{:>9.4}{:>9.4}{:>9.4}{:>9.4}{:>12}",
             s.expiry,
+            used.iter().filter(|q| q.expiry == s.expiry).count(),
             v.a,
             v.b,
             v.rho,
@@ -702,6 +706,42 @@ fn cmd_surface(a: Args) -> CliResult<String> {
             v.s,
             percent(s.rmse, 3)
         );
+    }
+    let _ = write!(
+        out,
+        "\nThe curves follow {} of the {} quotes.",
+        used.len(),
+        quotes.len()
+    );
+    let spare = |v: &&Verdict| matches!(v, Verdict::Spare(_));
+    match verdicts.iter().filter(spare).count() {
+        0 => out.push('\n'),
+        n => {
+            let _ = writeln!(
+                out,
+                " Another {n} are in the money and say less about volatility."
+            );
+        }
+    }
+    for (q, verdict) in quotes.iter().zip(&verdicts) {
+        let Vanilla { strike, expiry, .. } = q.option;
+        let name = format!("The {} {strike} for expiry {expiry:.3}", kind_name(q));
+        let _ = match verdict {
+            Verdict::Odd(v) => {
+                let curve = surface.vol(strike, expiry).map_err(say)?;
+                writeln!(
+                    out,
+                    "{name} looks old or wrong: {} means {} volatility, and the curve says {}.",
+                    q.price,
+                    percent(v.vol, 2),
+                    percent(curve, 2)
+                )
+            }
+            Verdict::Impossible(_) => {
+                writeln!(out, "{name} cannot be worth {} at any volatility.", q.price)
+            }
+            _ => Ok(()),
+        };
     }
 
     let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
@@ -743,12 +783,9 @@ fn cmd_surface(a: Args) -> CliResult<String> {
 
 fn cmd_smile(a: Args) -> CliResult<String> {
     let (m, quotes, note) = read_chain(a)?;
-    let vols = chain::implied_vols(&m, &quotes);
-    let good: Vec<_> = vols
-        .iter()
-        .filter_map(|v| v.as_ref().ok().copied())
-        .collect();
-    let fit = heston::calibrate(&m, &good);
+    let verdicts = chain::screen(&m, &quotes);
+    let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
+    let fit = heston::calibrate(&m, &used);
 
     let mut out = note;
     let _ = writeln!(
@@ -756,24 +793,30 @@ fn cmd_smile(a: Args) -> CliResult<String> {
         "{:<6}{:>9}{:>9}{:>10}{:>10}{:>10}",
         "type", "strike", "expiry", "price", "vol", "Heston"
     );
-    for (q, vol) in quotes.iter().zip(&vols) {
-        let kind = format!("{:?}", q.option.kind).to_lowercase();
+    for (q, verdict) in quotes.iter().zip(&verdicts) {
         let _ = write!(
             out,
-            "{kind:<6}{:>9.2}{:>9.3}{:>10.4}",
-            q.option.strike, q.option.expiry, q.price
+            "{:<6}{:>9.2}{:>9.3}{:>10.4}",
+            kind_name(q),
+            q.option.strike,
+            q.option.expiry,
+            q.price
         );
-        match vol {
-            Err(_) => out += "  outside the no-arbitrage bounds, skipped\n",
-            Ok(v) => {
-                let model = fit
-                    .as_ref()
-                    .ok()
-                    .and_then(|f| heston::smile_vol(&m, &f.params, &q.option).ok())
-                    .map_or("-".into(), |v| percent(v, 2));
-                let _ = writeln!(out, "{:>10}{model:>10}", percent(v.vol, 2));
-            }
-        }
+        let Some(v) = verdict.vol() else {
+            out += "  not used: no volatility explains it\n";
+            continue;
+        };
+        let model = fit
+            .as_ref()
+            .ok()
+            .and_then(|f| heston::smile_vol(&m, &f.params, &q.option).ok())
+            .map_or("-".into(), |v| percent(v, 2));
+        let remark = match verdict {
+            Verdict::Odd(_) => "  not used: looks old or wrong",
+            Verdict::Spare(_) => "  not used: in the money",
+            _ => "",
+        };
+        let _ = writeln!(out, "{:>10}{model:>10}{remark}", percent(v.vol, 2));
     }
     match fit {
         Ok(f) => {

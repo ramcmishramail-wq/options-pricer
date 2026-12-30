@@ -20,7 +20,7 @@ It also has:
 - **Greeks:** delta, gamma, vega, theta, rho, vanna, volga and charm, for European and American options.
 - **Implied volatility:** for European and American options. Quotes that no volatility can explain are refused with the allowed range.
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
-- **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility.
+- **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility. Quotes that are old or wrong are found and left out.
 - **Interest and dividends from quotes:** the rates and forward prices that calls and puts agree on. Prices that are out of line with the rest are pointed out.
 - **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
 - **Hedging simulator:** the profit and loss of a delta hedge that is adjusted only now and then, with trading costs and a volatility you did not expect.
