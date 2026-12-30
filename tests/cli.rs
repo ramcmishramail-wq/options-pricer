@@ -116,7 +116,7 @@ fn rates_are_read_from_the_quotes() {
         ("--rate 4% --dividend 1%", ""),
     ] {
         let out = ok(&format!("surface {file} {given}"));
-        assert!(out.contains("20.85% / 21.20%"), "{out}");
+        assert!(out.contains("20.85% / 21.21%"), "{out}");
         match note {
             "" => assert!(!out.contains(read), "{out}"),
             _ => assert!(out.starts_with(&format!("{read}{note}")), "{out}"),

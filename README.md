@@ -202,7 +202,7 @@ Prices are halfway between bid and ask. Left out: 5 options with no bid or no as
 Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
 
  expiry  quotes         a        b      rho        m        s   vol error
-  0.082      41   0.00093   0.0060  -0.9008   0.0363   0.0254      0.020%
+  0.082      41   0.00093   0.0059  -0.9012   0.0363   0.0253      0.020%
 
 The curves follow 41 of the 77 quotes. Another 34 are in the money and say less about volatility.
 The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.24% volatility, and the curve says 14.62%.

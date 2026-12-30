@@ -5,7 +5,7 @@ use options_pricer::heston::{self, VolQuote};
 use options_pricer::parity::Parity;
 use options_pricer::rng::Rng;
 use options_pricer::surface::Surface;
-use options_pricer::{HestonParams, Market, OptionKind, Vanilla};
+use options_pricer::{black_scholes, HestonParams, Market, OptionKind, Vanilla};
 
 /// Calls and puts from a Heston model, rounded to `tick`.
 fn quotes(m: &Market, strikes: &[f64], expiry: f64, tick: f64) -> Vec<Quote> {
@@ -63,6 +63,41 @@ fn good_quotes_are_never_blamed() {
                 assert!(expected, "{count} strikes, {q:?}: {verdict:?}");
             }
             assert!(Surface::fit(&MARKET, &used(&verdicts)).is_ok());
+        }
+    }
+}
+
+/// Far from the money, half a price step is a large part of the price.
+#[test]
+fn rounding_is_no_reason_for_blame() {
+    for vol in [0.1, 0.14, 0.25, 0.4] {
+        for (days, tick) in [(2.0, 0.01), (30.0, 0.01), (90.0, 0.05), (365.0, 0.01)] {
+            let (m, expiry) = (MARKET.with_vol(vol), days / 365.0);
+            let mut quotes = Vec::new();
+            for i in -60..=60 {
+                let distance = f64::from(i) / 12.0 * vol * f64::sqrt(expiry);
+                let strike = (1e4 * distance.exp()).round() / 100.0;
+                for option in [Vanilla::call(strike, expiry), Vanilla::put(strike, expiry)] {
+                    let exact = black_scholes::price(&m, &option).unwrap();
+                    let price = (exact / tick).round() * tick;
+                    if price > 0.0 {
+                        quotes.push(Quote {
+                            option,
+                            price,
+                            error: 0.0,
+                        });
+                    }
+                }
+            }
+            for (q, verdict) in quotes.iter().zip(chain::screen(&MARKET, &quotes)) {
+                let blamed = matches!(verdict, Verdict::Odd(_) | Verdict::Impossible(_));
+                assert!(!blamed, "{vol}: {q:?}: {verdict:?}");
+                // The true volatility lies within the error of the one found.
+                if let Some(found) = verdict.vol() {
+                    let miss = (found.vol - vol).abs();
+                    assert!(miss <= found.error + 1e-9, "{vol}: {q:?}: {found:?}");
+                }
+            }
         }
     }
 }

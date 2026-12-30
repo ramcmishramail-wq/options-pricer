@@ -1,6 +1,5 @@
 //! Turning a chain of option quotes into a volatility smile.
 
-use crate::black_scholes;
 use crate::heston::{VolQuote, VOL_DETAIL};
 use crate::implied_vol;
 use crate::math::quantile;
@@ -30,13 +29,22 @@ pub fn implied_vols(m: &Market, quotes: &[Quote]) -> Vec<Result<VolQuote, Pricin
         .iter()
         .map(|q| {
             let vol = implied_vol::european(m, &q.option, q.price)?;
-            let vega = black_scholes::greeks(&m.with_vol(vol), &q.option)?.vega;
+            // Tiny prices do not change in proportion to the volatility, so solve
+            // for both ends. Below the lowest possible price, any volatility from
+            // zero up would do.
+            let away = |price: f64| {
+                implied_vol::european(m, &q.option, price).map_or(vol, |end| (end - vol).abs())
+            };
             let error = q.error.max(rounding);
             Ok(VolQuote {
                 strike: q.option.strike,
                 expiry: q.option.expiry,
                 vol,
-                error: if error > 0.0 { error / vega } else { 0.0 },
+                error: if error > 0.0 {
+                    away(q.price - error).max(away(q.price + error))
+                } else {
+                    0.0
+                },
             })
         })
         .collect()
@@ -249,9 +257,10 @@ fn judge(entries: &[Entry], expiry: f64) -> Vec<fn(VolQuote) -> Verdict> {
                 .iter()
                 .map(|e| e.target.miss(&found.svi, expiry).abs())
                 .collect();
-            // Seven in ten distances are taken as ordinary.
+            // Seven in ten distances are taken as ordinary. No curve follows real
+            // quotes to the last detail, least of all at its ends.
             let ordinary = (0..count).filter(|&i| preferred[i]).map(|i| off[i]);
-            let limit = (4.0 * quantile(ordinary.collect(), 0.7)).max(VOL_DETAIL);
+            let limit = (4.0 * quantile(ordinary.collect(), 0.7)).max(2.0 * VOL_DETAIL);
             let far: Vec<bool> = off.iter().map(|&distance| distance > limit).collect();
             if round > 0 && far == odd {
                 break;
