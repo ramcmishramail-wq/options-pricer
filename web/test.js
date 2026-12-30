@@ -127,23 +127,55 @@ test("trees converge", () => {
 
 test("the sample quotes give a clean surface", async () => {
   pricer.write_text(await file("sample_chain.csv").then(String));
-  const quotes = pricer.read_chain(100, 0.04, 0.01);
-  assert.equal(quotes.length, 6 * 66);
-  assert.ok(quotes.every(Number.isFinite));
+  const [undated, source, unpriced, ...quotes] = pricer.open_chain(0);
+  assert.deepEqual([undated, source, unpriced, quotes.length], [0, 0, 0, 4 * 66]);
+  assert.deepEqual(quotes.slice(0, 4), [0, 75, 0.25, 25.61]);
+  const screened = pricer.screen_chain(100, 0.04, 0.01);
+  assert.equal(screened.length, 2 * 66);
+  assert.ok(screened.every(Number.isFinite));
   // At each strike, only the option out of the money counts.
-  assert.equal(quotes.filter((v, i) => i % 6 === 5 && v === 0).length, 33);
-  assert.equal(quotes.filter((v, i) => i % 6 === 5 && v === 1).length, 33);
+  assert.equal(screened.filter((v, i) => i % 2 && v === 0).length, 33);
+  assert.equal(screened.filter((v, i) => i % 2 && v === 1).length, 33);
   const slices = pricer.fit_chain(100, 0.04, 0.01);
   assert.deepEqual([slices[0], slices[2], slices[4]], [0.25, 0.5, 1]);
   for (const i of [1, 3, 5]) assert.ok(slices[i] < 2e-3);
   assert.deepEqual(pricer.surface_arbitrage(), []);
   const [strike, vol] = pricer.surface_curve(0.25, 100, 100, 1);
-  close(vol, quotes[10 * 6 + 4], 2e-3, `volatility at ${strike}`);
+  close(vol, screened[2 * 10], 2e-3, `volatility at ${strike}`);
+});
+
+test("the table of an exchange needs only its expiry", async () => {
+  pricer.write_text(await file("sample_table.csv").then(String));
+  assert.deepEqual(pricer.open_chain(0), [1, 0, 0]);
+  const [undated, source, unpriced, ...list] = pricer.open_chain(30 / 365);
+  assert.deepEqual([undated, source, unpriced, list.length], [1, 1, 5, 4 * 77]);
+  const [spot] = pricer.chain_spot();
+  close(spot, 24_012.35, 30, "spot");
+  const [, pairs, , rate, dividend, error, , , forward] = pricer.chain_parity(spot);
+  assert.equal(pairs, 36);
+  close(rate, 0.065, 2 * error, "rate");
+  close(dividend, 0, 1e-5, "dividend yield");
+  close(forward, 24_117.2, 0.5, "forward price");
+
+  // Two prices are old on purpose.
+  const roles = pricer.screen_chain(spot, rate, dividend).filter((_, i) => i % 2);
+  const wrong = roles.flatMap((role, i) =>
+    role === 2 ? [list.slice(4 * i, 4 * i + 2)] : [],
+  );
+  assert.deepEqual(wrong, [
+    [1, 23_300],
+    [0, 24_900],
+  ]);
+  const [years, typical] = pricer.fit_chain(spot, rate, dividend);
+  close(years, 30 / 365, 1e-12, "expiry");
+  assert.ok(typical < 5e-4);
 });
 
 test("calls and puts give the rates away", async () => {
   const sample = String(await file("sample_chain.csv"));
   pricer.write_text(sample);
+  pricer.open_chain(0);
+  close(pricer.chain_spot()[0], 100, 0.02, "spot");
   const [first, pairs, , rate, dividend, error, ...expiries] = pricer.chain_parity(100);
   assert.deepEqual([first, pairs, expiries.length], [0, 33, 3 * 6]);
   close(rate, 0.04, 2 * error, "rate");
@@ -152,6 +184,7 @@ test("calls and puts give the rates away", async () => {
   assert.deepEqual(pricer.chain_suspects(100), []);
 
   pricer.write_text(sample.replace("call,105,0.25,2.13", "call,105,0.25,2.63"));
+  pricer.open_chain(0);
   const [strike, years, gap, ...rest] = pricer.chain_suspects(100);
   assert.deepEqual([strike, years, rest], [105, 0.25, []]);
   close(gap, 0.5, 0.02, "gap");
@@ -193,10 +226,13 @@ test("refused inputs explain themselves", () => {
   refuses(() => pricer.implied(0, 0, 100, 100, 1, 0, 0, 200), /no volatility/);
   refuses(() => pricer.strategy(1, 110, 90, 0, 0, 1, 100, 0.2, 0, 0), /above the strike/);
   pricer.write_text("type,strike,expiry,price\ncall,ten,1,2");
-  refuses(() => pricer.read_chain(100, 0, 0), /line 2: strike `ten`/);
-  refuses(() => pricer.fit_chain(100, 0, 0), /line 2/);
-  refuses(() => pricer.chain_parity(100), /line 2/);
+  refuses(() => pricer.open_chain(0), /line 2: strike `ten`/);
+  // The quotes from before are gone.
+  refuses(() => pricer.fit_chain(100, 0, 0), /./);
+  refuses(() => pricer.chain_parity(100), /./);
+  refuses(() => pricer.chain_spot(), /./);
   refuses(() => pricer.surface_arbitrage(), /no volatility surface/);
+  assert.deepEqual(pricer.screen_chain(100, 0, 0), []);
   refuses(() => pricer.read_book(100, 0, 0), /the header must be type,style/);
   refuses(() => pricer.book_risk(1, 0.01), /no book/);
 });
@@ -251,7 +287,10 @@ test(
       );
       assert.match(headline, /^(Three|Four) methods agree/);
       assert.match(text, /no price\s+The volatility is too low/);
-      await page.act("option", `click('nav [href="#option"]'); type("vol", 40); type("rate", 5)`);
+      await page.act(
+        "option",
+        `click('nav [href="#option"]'); type("vol", 40); type("rate", 5)`,
+      );
     });
 
     await t.test("the inputs survive a reload", async () => {
@@ -262,10 +301,66 @@ test(
 
     await t.test("the rates can be read from the quotes", async () => {
       const before = await page.act("quotes", `click('nav [href="#quotes"]')`);
-      const wrong = await page.act("quotes", `type("chainRate", 1)`);
+      const inputs = `type("chainRate", 1); type("chainDividend", 1)`;
+      const wrong = await page.act("quotes", inputs);
       assert.match(wrong.text, /disagree by about 7\.\d points.+ rate of 4\.00%/);
       const { headline } = await page.act("quotes", `click("#use-rates")`);
       assert.equal(headline, before.headline);
+    });
+
+    await t.test("the table of an exchange needs only its expiry", async () => {
+      const sample = await page.act("quotes", `click("#sample-table")`);
+      assert.match(sample.headline, /^The curve comes within 0\.0\d points/);
+      assert.match(sample.text, /the 23,300 put looks old or wrong/);
+      assert.match(sample.text, /the 24,900 call looks old or wrong/);
+
+      const asked = await page.act("quotes", `type("chainDays", "")`);
+      assert.equal(asked.headline, "When do these options expire?");
+      const answered = await page.act("quotes", `type("chainDays", 30)`);
+      assert.equal(answered.headline, sample.headline);
+      assert.equal(answered.text, sample.text);
+      await page.open();
+      const reloaded = await page.act("quotes", `click('nav [href="#quotes"]')`);
+      assert.equal(reloaded.headline, sample.headline);
+    });
+
+    await t.test("a share price that cannot be right is questioned", async () => {
+      const typo = await page.act("quotes", `type("chainSpot", 2400)`);
+      assert.equal(typo.headline, "Is the share price right?");
+      assert.match(typo.text, /point to about 24,0\d0, not 2,400\./);
+      const near = await page.act("quotes", `type("chainSpot", 24500)`);
+      assert.match(near.headline, /^The curve comes within/);
+      assert.match(near.text, /The quotes point to about 24,0\d0\./);
+    });
+
+    await t.test("an expiry with few strikes does not stop the others", async () => {
+      const { headline, text } = await page.act(
+        "quotes",
+        `const list = await (await fetch("sample_chain.csv")).text();
+        const others = /^(call|put),(?!100,)\\d+,0\\.5,.*\\n/gm;
+        type("chain", list.replace(others, "")); click("#use-rates")`,
+      );
+      assert.match(headline, /^The curves come within/);
+      assert.match(text, /46 prices read/);
+      assert.match(text, /Too few strikes for a curve of its own: 6 months/);
+      assert.doesNotMatch(text, /old or wrong, so/);
+    });
+
+    await t.test("a file says when its options expire", async () => {
+      // Saved on a Wednesday at noon, 29 days and 3.5 hours before the expiry.
+      const { text } = await page.act(
+        "quotes",
+        `const table = await (await fetch("sample_table.csv")).text();
+        const name = "option-chain-ED-NIFTY-28-Jan-2027.csv";
+        const when = new Date(2026, 11, 30, 12).getTime();
+        const files = new DataTransfer();
+        files.items.add(new File([table], name, { lastModified: when }));
+        document.getElementById("chain-file").files = files.files;
+        document.getElementById("chain-file").dispatchEvent(new Event("change"));
+        while (document.getElementById("chainDays").value !== "29.1") await wait();`,
+      );
+      assert.match(text, /77 made-up prices read, each halfway between bid and ask/);
+      await page.act("quotes", `click("#sample-chain")`);
     });
 
     await t.test("quotes that cannot be read say where the problem is", async () => {

@@ -185,8 +185,9 @@ impl Point {
 }
 
 impl Surface {
-    /// Fits one curve for each expiry found in the quotes. Every expiry needs
-    /// at least five strikes. The `vol` field of `m` is ignored.
+    /// Fits one curve for each expiry with at least five strikes. An expiry with
+    /// fewer gets none of its own: like on any other day, the volatility there
+    /// follows from the curves around it. The `vol` field of `m` is ignored.
     ///
     /// The curves follow every quote, so a wrong price bends them. For prices
     /// from a real market, [`chain::screen`](crate::chain::screen) first picks
@@ -203,6 +204,7 @@ impl Surface {
         }
         quotes.sort_by(|a, b| a.expiry.total_cmp(&b.expiry));
         let mut slices = Vec::new();
+        let mut most = 0; // strikes for one expiry
         let mut rest = &quotes[..];
         while let Some(first) = rest.first() {
             let expiry = first.expiry;
@@ -221,18 +223,16 @@ impl Surface {
             let mut strikes: Vec<f64> = group.iter().map(|q| q.strike).collect();
             strikes.sort_by(f64::total_cmp);
             strikes.dedup();
+            most = most.max(strikes.len());
             if strikes.len() < 5 {
-                return Err(invalid(
-                    "strikes for one expiry",
-                    strikes.len() as f64,
-                    "at least 5",
-                ));
+                continue;
             }
             let Fitted { svi, rmse, .. } = Svi::fit(&targets, expiry)?;
             slices.push(Slice { expiry, svi, rmse });
         }
         if slices.is_empty() {
-            return Err(invalid("number of quotes", 0.0, "at least 5"));
+            let name = "number of strikes for one expiry";
+            return Err(invalid(name, most as f64, "at least 5"));
         }
         Ok(Surface { market, slices })
     }
@@ -295,11 +295,19 @@ impl Surface {
         }
     }
 
+    /// The logarithm of a level over the forward price.
+    fn moneyness(&self, level: f64, time: f64) -> Result<f64> {
+        let forward = self.market.forward(time);
+        // Extreme rates can carry it out of range.
+        positive("forward price", forward)?;
+        Ok((level / forward).ln())
+    }
+
     /// Implied volatility at a strike and expiry.
     pub fn vol(&self, strike: f64, expiry: f64) -> Result<f64> {
         positive("strike", strike)?;
         positive("expiry", expiry)?;
-        let k = (strike / self.market.forward(expiry)).ln();
+        let k = self.moneyness(strike, expiry)?;
         Ok((self.point(k, expiry).w / expiry).sqrt())
     }
 
@@ -310,7 +318,7 @@ impl Surface {
     pub fn local_vol(&self, spot: f64, time: f64) -> Result<f64> {
         positive("spot", spot)?;
         positive("time", time)?;
-        let k = (spot / self.market.forward(time)).ln();
+        let k = self.moneyness(spot, time)?;
         let p = self.point(k, time);
         let variance = p.w_t / p.density(k);
         if variance.is_finite() && variance > 0.0 && p.w_t > 0.0 {

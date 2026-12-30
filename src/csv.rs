@@ -198,6 +198,10 @@ impl<'a> Row<'a> {
             None => number(text),
         };
         match years {
+            // A date written as one number, for example.
+            Some(years) if years > 100.0 => self.fail(format!(
+                "{name} `{text}` means over 100 years. Write the time left in years or days (90d)"
+            )),
             Some(years) if years > 0.0 => Ok(years),
             _ => self.fail(format!(
                 "{name} `{text}` is not a number of years or days (90d) above zero"

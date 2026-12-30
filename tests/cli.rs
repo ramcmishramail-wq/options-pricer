@@ -125,8 +125,18 @@ fn rates_are_read_from_the_quotes() {
     let out = ok("surface --file data/sample_chain.csv");
     assert!(out.starts_with(&format!("{read}spot 99.99, rate 4.00%")));
 
-    // An old price, an impossible one, and a list without pairs.
+    // An expiry with three strikes does not stop the others.
     let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
+    let kept = |line: &&str| !line.contains(",0.5,") || line.contains(",100,");
+    let thin: Vec<&str> = sample.lines().filter(kept).collect();
+    let thin = temporary("thin.csv", &thin.join("\n"));
+    let out = ok(&format!("surface --file {thin} --spot 100"));
+    let expected =
+        "The curves follow 22 of the 46 quotes. Another 23 are in the money and say less \
+         about volatility.\nExpiry 0.500 has too few usable strikes for a curve of its own.\n";
+    assert!(out.contains(expected), "{out}");
+
+    // An old price, an impossible one, and a list without pairs.
     let old = temporary(
         "old.csv",
         &sample
@@ -167,7 +177,7 @@ fn rates_are_read_from_the_quotes() {
         let out = ok(&format!("surface --file {calls} --spot 100 {given}"));
         assert!(out.starts_with(note), "{out}");
     }
-    for path in [old, calls] {
+    for path in [thin, old, calls] {
         std::fs::remove_file(path).unwrap();
     }
 }
@@ -286,9 +296,11 @@ fn mistakes_are_explained() {
         "price --spot ten --strike 1 --vol 1 --expiry 1",
         "`ten` is not a number",
     );
+    let option = "price --spot 100 --strike 100 --vol 0.2";
+    fails(&format!("{option} --expiry 1 --colour red"), "--colour");
     fails(
-        "price --spot 100 --strike 100 --vol 0.2 --expiry 1 --colour red",
-        "--colour",
+        &format!("{option} --expiry 365"),
+        "365` means over 100 years",
     );
     fails(
         "price --spot 100 --strike 100 --vol -0.2 --expiry 1",

@@ -38,16 +38,18 @@ const DEFAULTS = {
   bookDays: 7,
   cell: 20,
   chain: null,
-  chainSpot: 100,
-  chainRate: 4,
-  chainDividend: 1,
-  gapStrike: 102,
-  gapDays: 150,
+  chainDays: null,
+  chainSpot: null,
+  chainRate: null,
+  chainDividend: null,
+  gapStrike: null,
+  gapDays: null,
 };
 const state = { ...DEFAULTS };
 let view = "option";
 let pricer;
 const samples = {}; // the text shown in each box until someone types there
+let exchangeTable; // the other sample of quotes, which expires in 30 days
 
 const POSITIONS = [
   {
@@ -121,11 +123,17 @@ const same = (...method) => [method, method];
 const METHODS = [
   [
     ["Black-Scholes formula", "Exact"],
-    ["Exercise boundary", "Finds when to exercise, then prices that. The most accurate here"],
+    [
+      "Exercise boundary",
+      "Finds when to exercise, then prices that. The most accurate here",
+    ],
   ],
   same("Leisen-Reimer tree", "501 up-or-down steps, centred on the strike"),
   same("Cox-Ross-Rubinstein tree", "501 up-or-down steps, the textbook version"),
-  same("Finite differences", "The pricing equation on a grid of 800 prices and 400 dates"),
+  same(
+    "Finite differences",
+    "The pricing equation on a grid of 800 prices and 400 dates",
+  ),
   [
     ["Simulation", "100,000 random paths"],
     ["Simulation", "20,000 random paths, with 50 dates to exercise on"],
@@ -222,19 +230,65 @@ const FIELDS = {
   bookRate: { ...percentage, label: "Interest rate" },
   bookDividend: { ...percentage, label: "Dividend yield" },
   bookDays: { label: "Days ahead", low: 1, high: 365, slide: [1, 60, 1] },
-  chainSpot: { ...price, slide: null, label: "Share price" },
-  chainRate: { ...percentage, low: -50, label: "Interest rate" },
-  chainDividend: { ...percentage, low: -50, label: "Dividend yield" },
-  gapStrike: { ...price, slide: null, label: "Strike" },
-  gapDays: { label: "Days left", low: 1, high: 3650 },
+  chainDays: {
+    label: "Days left",
+    low: 0.1,
+    high: 3650,
+    optional: true,
+    help: () =>
+      read("chainDays") ? "" : "The table does not say when its options expire.",
+  },
+  // These follow the quotes until someone types there.
+  chainSpot: {
+    ...price,
+    slide: null,
+    label: "Share price",
+    optional: true,
+    follow: () => openChain().spot,
+    tidy: (value) => value.toPrecision(5),
+    help: () => origin("chainSpot"),
+  },
+  chainRate: {
+    ...percentage,
+    low: -50,
+    label: "Interest rate",
+    optional: true,
+    follow: () => openChain().rate,
+    tidy: (value) => value.toFixed(2),
+    help: () => origin("chainRate"),
+  },
+  chainDividend: {
+    ...percentage,
+    low: -50,
+    label: "Dividend yield",
+    optional: true,
+    follow: () => openChain().dividend,
+    tidy: (value) => value.toFixed(2),
+    help: () => origin("chainDividend"),
+  },
+  gapStrike: {
+    ...price,
+    slide: null,
+    label: "Strike",
+    optional: true,
+    follow: () => openChain().gapStrike,
+  },
+  gapDays: {
+    label: "Days left",
+    low: 0.1,
+    high: 3650,
+    optional: true,
+    follow: () => openChain().gapDays,
+  },
 };
 
 const read = (key) => state[key] ?? FIELDS[key].follow?.() ?? null;
-const label = ({ label }) => (typeof label === "function" ? label() : label);
+/** Labels, notes and the ends of sliders can depend on other inputs. */
+const current = (value) => (typeof value === "function" ? value() : value);
 
 function addFields(place, keys) {
   for (const key of keys) {
-    const { unit, slide, help = "" } = FIELDS[key];
+    const { unit, slide } = FIELDS[key];
     const field = element(
       "div",
       { class: "field" },
@@ -252,7 +306,7 @@ function addFields(place, keys) {
         ...(unit ? [element("span", {}, unit)] : []),
       ),
       ...(slide ? [element("input", { id: `${key}-slide`, type: "range" })] : []),
-      element("small", { id: `${key}-note` }, help),
+      element("small", { id: `${key}-note` }),
     );
     $(place).append(field);
   }
@@ -279,7 +333,12 @@ function addGrid() {
   const lines = SWINGS.map(([, name], row) => {
     const cells = MOVES.map((_, column) => {
       const value = row * MOVES.length + column;
-      const input = element("input", { type: "radio", name: "cell", value, id: `cell-${value}` });
+      const input = element("input", {
+        type: "radio",
+        name: "cell",
+        value,
+        id: `cell-${value}`,
+      });
       return element("td", {}, element("label", {}, input, " "));
     });
     return element("tr", {}, element("th", { scope: "row" }, name), ...cells);
@@ -291,18 +350,18 @@ function addGrid() {
 function showInputs() {
   for (const [key, field] of Object.entries(FIELDS)) {
     const [input, slider] = [$(key), $(`${key}-slide`)];
-    const text = label(field);
+    const text = current(field.label);
     input.closest(".field").hidden = !text;
     if (!text) continue;
     input.closest(".field").querySelector("label").textContent = text;
     const value = read(key);
     if (document.activeElement !== input) {
-      input.value = value == null ? "" : Number(value.toPrecision(10));
+      const tidy = (state[key] == null && field.tidy) || ((v) => v.toPrecision(10));
+      input.value = value == null ? "" : Number(tidy(value));
       complain(key, "");
     }
     if (slider) {
-      const { slide } = field;
-      const [min, max, step] = typeof slide === "function" ? slide() : slide;
+      const [min, max, step] = current(field.slide);
       Object.assign(slider, { min, max, step });
       slider.value = value;
       slider.setAttribute("aria-label", `${text} slider`);
@@ -314,11 +373,12 @@ function showInputs() {
   for (const [box, sample] of Object.entries(samples)) {
     if (document.activeElement !== $(box)) $(box).value = state[box] ?? sample;
   }
+  $("days-fields").hidden = !openChain().undated;
 }
 
 function complain(key, problem) {
   $(key).setAttribute("aria-invalid", Boolean(problem));
-  $(`${key}-note`).textContent = problem || (FIELDS[key].help ?? "");
+  $(`${key}-note`).textContent = problem || (current(FIELDS[key].help) ?? "");
   $(`${key}-note`).classList.toggle("error", Boolean(problem));
 }
 
@@ -333,8 +393,10 @@ function onInput({ target }) {
       complain(key, `Enter a number from ${low} to ${high}.`);
       return;
     }
-    complain(key, "");
     state[key] = empty ? null : value;
+    complain(key, "");
+    if (key === "chainDays")
+      $("chain-expiry").value = $("chain-expiry-note").textContent = "";
     if (key === "spot" && target.type === "number" && value !== state.base) {
       state.base = value;
       state.market = null;
@@ -382,6 +444,9 @@ function precise(value) {
   return decimals(value, Math.min(7, 2 - Math.floor(Math.log10(size))));
 }
 
+/** A strike without needless decimals: 23,300 or 102.50. */
+const level = (strike) =>
+  Number.isInteger(strike) ? decimals(strike, 0) : money(strike);
 const percent = (value, digits = 1) => `${decimals(100 * value, digits)}%`;
 const percentAxis = (value, digits) => percent(value, Math.max(0, digits - 2));
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -390,6 +455,14 @@ const sentence = (text) => text[0].toUpperCase() + text.slice(1) + ".";
 function refusal(error) {
   if (error instanceof PricingError) return error.message;
   throw error;
+}
+/** What a calculation gives, or null and the reason why it gives nothing. */
+function attempt(calculate) {
+  try {
+    return [calculate(), ""];
+  } catch (error) {
+    return [null, refusal(error)];
+  }
 }
 const change = (value) => `${value >= 0 ? "Gains" : "Loses"} ${money(Math.abs(value))}`;
 
@@ -401,11 +474,11 @@ function duration(years) {
   return plural(Math.max(1, Math.round(365 * years)), "day");
 }
 
-/** The text of a box, with the separators that spreadsheets use made commas. */
+/** The text of a box. */
 function typed(box) {
   const text = state[box] ?? samples[box];
   if (!text.trim()) throw new PricingError("the box is empty");
-  return text.replace(/[;\t]/g, ",");
+  return text;
 }
 
 /** Splits a flat array into rows. */
@@ -864,9 +937,17 @@ function showPortfolio() {
     element(
       "tr",
       {},
-      ...["", "Quantity", "Price", "Volatility", "Value", "Delta", "Gamma", "Vega", "Theta"].map(
-        (name) => element("th", {}, name),
-      ),
+      ...[
+        "",
+        "Quantity",
+        "Price",
+        "Volatility",
+        "Value",
+        "Delta",
+        "Gamma",
+        "Vega",
+        "Theta",
+      ].map((name) => element("th", {}, name)),
     ),
     ...book.map(({ name, quantity, price, vol, borrowed, figures }) =>
       line(name, [
@@ -1102,38 +1183,181 @@ function showDensity(model, vol) {
   });
 }
 
-function showQuotes() {
-  const spot = read("chainSpot");
-  const [rate, dividend] = [read("chainRate") / 100, read("chainDividend") / 100];
-  pricer.write_text(typed("chain"));
-  const quotes = rows(pricer.read_chain(spot, rate, dividend), 6).map(
-    ([put, strike, years, price, vol, role]) => ({
-      ...{ put, strike, years, price, vol },
-      used: role === 0,
-      spare: role === 1,
-      wrong: role === 2,
-    }),
-  );
-  if (!quotes.length) throw new PricingError("there are no quotes under the header");
+const CHAIN = ["chain", "chainDays", "chainSpot", "chainRate", "chainDividend"];
+let chain; // what the library's current quotes say
 
-  let problem = "";
-  let gaps = [];
-  try {
-    pricer.fit_chain(spot, rate, dividend);
-    gaps = rows(pricer.surface_arbitrage(), 3);
-    for (const quote of quotes) {
-      const { strike, years } = quote;
-      quote.fitted = pricer.surface_curve(years, strike, strike, 1)[1];
-    }
-  } catch (error) {
-    problem = refusal(error);
+/**
+ * The quotes in the box, and the market they point to where nobody typed it. They
+ * are read again only when one of these inputs has changed.
+ */
+function openChain() {
+  const inputs = CHAIN.map((key) => state[key]);
+  if (chain && inputs.every((value, i) => value === chain.inputs[i])) return chain;
+  chain = { inputs, quotes: [] };
+  const [, days, spot, rate, dividend] = inputs;
+  const [contents, refused] = attempt(() => {
+    pricer.write_text(typed("chain"));
+    return pricer.open_chain((days ?? 0) / 365);
+  });
+  if (refused) return Object.assign(chain, { refused });
+  const [undated, source, unpriced, ...list] = contents;
+  const quotes = rows(list, 4).map(([put, strike, years, price]) => ({
+    ...{ put, strike, years, price },
+  }));
+  Object.assign(chain, { undated, source, unpriced, quotes });
+  if (!quotes.length) return chain;
+
+  const [found, unknown] = attempt(() => pricer.chain_spot()[0]);
+  const [parity, reason] = attempt(() => {
+    if ((spot ?? found) == null) throw new PricingError(unknown);
+    return rows(pricer.chain_parity(spot ?? found), 6);
+  });
+  Object.assign(chain, { found, spot: spot ?? found });
+  Object.assign(chain, { rate: rate ?? 0, dividend: dividend ?? 0 });
+  if (parity) {
+    const [[, , , ...all], ...expiries] = parity;
+    // The forward prices fix the difference between the two rates, so with one of
+    // them the other follows.
+    const difference = 100 * (all[0] - all[1]);
+    chain.rate = rate ?? (dividend == null ? 100 * all[0] : dividend + difference);
+    chain.dividend = dividend ?? chain.rate - difference;
+    const odd = rows(pricer.chain_suspects(chain.spot), 3);
+    chain.parity = { rate: all[0], dividend: all[1], error: all[2], expiries, odd };
+  } else {
+    chain.reason = reason;
   }
 
-  const parity = readRates(spot);
+  const inOrder = (values) => [...new Set(values)].sort((a, b) => a - b);
+  const strikes = inOrder(quotes.map((q) => q.strike));
+  const expiries = inOrder(quotes.map((q) => q.years));
+  // The gap to fill lies next to the share price, and between two expiries.
+  const gapDays = 365 * between(expiries, expiries[0]);
+  return Object.assign(chain, {
+    strikes,
+    expiries,
+    gapStrike: between(strikes, chain.spot),
+    gapDays: expiries.length > 1 && gapDays > 2 ? Math.round(gapDays) : gapDays,
+  });
+}
+
+/** Halfway between the two values around a level. The lowest value comes first. */
+function between(values, level) {
+  const above = values.findIndex((value) => value > level);
+  const next = Math.max(1, above < 0 ? values.length - 1 : above);
+  return (values[next - 1] + (values[next] ?? values[0])) / 2;
+}
+
+/** Whether nothing in the quotes tells how much of the forward price is dividends. */
+const guessesDividend = () =>
+  openChain().expiries.length === 1 && state.chainSpot == null && state.chainRate == null;
+
+/** How far the typed share price is from the one behind the quotes, as a fraction. */
+function spotGap() {
+  const { spot, found } = openChain();
+  return spot && found ? Math.max(spot / found, found / spot) - 1 : 0;
+}
+const foundSpot = () => level(Number(openChain().found.toPrecision(4)));
+
+/** Where the share price or a rate comes from, unless someone typed it. */
+function origin(key) {
+  const { quotes, spot, parity } = openChain();
+  if (key === "chainSpot" && spotGap() > 0.01) {
+    return `The quotes point to about ${foundSpot()}.`;
+  }
+  if (state[key] != null || !quotes.length) return "";
+  if (spot == null)
+    return key === "chainSpot" ? "The quotes do not tell, so enter it." : "";
+  if (key !== "chainSpot" && !parity) return "Taken as 0";
+  if (key === "chainDividend" && guessesDividend()) return "Taken as 0";
+  const vague = key === "chainRate" && parity.error > 0.005;
+  return `Read from the quotes${vague ? `, give or take ${decimals(100 * parity.error, 1)}` : ""}`;
+}
+
+/** What was found in the box. */
+function describeChain() {
+  const { quotes, source, unpriced } = openChain();
+  if (!quotes.length) return "";
+  const invented = [samples.chain, exchangeTable].includes(typed("chain").trim());
+  const kind = [
+    "",
+    ", each halfway between bid and ask",
+    ", each from the last trade, so some may be old",
+  ][source];
+  const missing = ["price", "bid or no ask", "trade"][source];
+  return (
+    `${plural(quotes.length, invented ? "made-up price" : "price")} read${kind}.` +
+    (unpriced
+      ? ` ${plural(unpriced, "more option")} ${unpriced === 1 ? "has" : "have"} no ${missing}.`
+      : "")
+  );
+}
+
+/** Something that only the person can tell, asked in the headline. */
+class Question extends PricingError {
+  constructor(title, message) {
+    super(message);
+    this.title = title;
+  }
+}
+
+function showQuotes() {
+  const { refused, undated, quotes, unpriced, spot, rate, dividend, ...rest } =
+    openChain();
+  const { parity, strikes, expiries } = rest;
+  $("chain-read").textContent = describeChain();
+  $("chain-read").classList.remove("error");
+  if (refused) throw new PricingError(refused);
+  if (undated && !state.chainDays) {
+    throw new Question(
+      "When do these options expire?",
+      "the table does not say. Enter the date or the days left, just below it",
+    );
+  }
+  if (!quotes.length) {
+    throw new PricingError(
+      unpriced
+        ? `none of the ${plural(unpriced, "option")} has a price`
+        : "there are no quotes under the header",
+    );
+  }
+  if (spot == null) {
+    throw new Question(
+      "What is the share price?",
+      "calls and puts with the same strike would tell, but these quotes have too few. Enter it below them",
+    );
+  }
+  if (spotGap() > 0.5) {
+    throw new Question(
+      "Is the share price right?",
+      `the calls and puts point to about ${foundSpot()}, not ${level(spot)}`,
+    );
+  }
+
+  const market = [spot, rate / 100, dividend / 100];
+  rows(pricer.screen_chain(...market), 2).forEach(([vol, role], i) => {
+    const [used, spare, wrong] = [0, 1, 2].map((v) => v === role);
+    Object.assign(quotes[i], { vol, used, spare, wrong });
+  });
   const good = quotes.filter((q) => Number.isFinite(q.vol));
+  if (!good.length) {
+    throw new Question(
+      "No volatility can be read from these prices",
+      "check the share price and the time left",
+    );
+  }
   const used = quotes.filter((q) => q.used);
-  const expiries = [...new Set(quotes.map((q) => q.years))].sort((a, b) => a - b);
-  const off = used.map((q) => 100 * Math.abs(q.vol - q.fitted)).sort((a, b) => a - b);
+
+  const [fitted, problem] = attempt(() => rows(pricer.fit_chain(...market), 2));
+  const gaps = problem ? [] : rows(pricer.surface_arbitrage(), 3);
+  for (const quote of quotes) {
+    const { strike, years } = quote;
+    quote.fitted = problem ? NaN : pricer.surface_curve(years, strike, strike, 1)[1];
+  }
+  const thin = expiries.filter((years) => !fitted?.some(([own]) => own === years));
+  const off = used
+    .filter((q) => !thin.includes(q.years))
+    .map((q) => 100 * Math.abs(q.vol - q.fitted))
+    .sort((a, b) => a - b);
   // Volatility points between a call and its put, for the pair in the middle.
   const twin = (q) =>
     good.find((p) => p.put && p.strike === q.strike && p.years === q.years);
@@ -1142,11 +1366,15 @@ function showQuotes() {
     .map((q) => 100 * Math.abs(q.vol - twin(q).vol))
     .sort((a, b) => a - b);
   const typical = apart[Math.floor(apart.length / 2)] ?? 0;
-  let summary = "The volatility behind each price, and a smooth curve for each expiry.";
-  if (typical > 0.5 && !parity.entered) {
+  const best = parity && [parity.rate, parity.dividend].map((v) => percent(v, 2));
+  const entered = [rate, dividend].map((v) => percent(v / 100, 2));
+  let summary = `The volatility behind each price, and a smooth curve ${
+    expiries.length > 1 ? "for each expiry" : "through them"
+  }.`;
+  if (typical > 0.5 && String(best) !== String(entered)) {
     summary = `Calls and puts disagree by about ${decimals(typical, 1)} points of volatility.`;
-    if (parity.inputs) {
-      summary += ` They agree best with an interest rate of ${parity.rate} and a dividend yield of ${parity.dividend}.`;
+    if (best) {
+      summary += ` They agree best with an interest rate of ${best[0]} and a dividend yield of ${best[1]}.`;
     }
   } else if (apart.length) {
     summary += " Where a call and a put agree, the dot sits inside the ring.";
@@ -1157,20 +1385,37 @@ function showQuotes() {
       : `${expiries.length > 1 ? "The curves come" : "The curve comes"} within ${decimals(off[Math.ceil(0.9 * off.length) - 1], 2)} points of 9 quotes in 10`,
     problem ? sentence(problem) : summary,
   );
-  showRates(parity);
+  showRates(entered);
 
-  const strikes = quotes.map((q) => q.strike);
-  const reach = Math.max(...strikes) - Math.min(...strikes) || 0.1 * strikes[0];
-  const [min, max] = [
-    Math.min(...strikes) - 0.04 * reach,
-    Math.max(...strikes) + 0.04 * reach,
-  ];
+  // The axes span the quotes that count, and the curves through them. A wrong
+  // price stretches them a little, or else it is only named in the list below.
+  const span = (values, others, slack) => {
+    const [low, high] = [Math.min(...values), Math.max(...values)];
+    const reach = 0.5 * (high - low) + slack;
+    const near = others.filter((v) => v > low - reach && v < high + reach);
+    return [Math.min(low, ...near), Math.max(high, ...near)];
+  };
+  const main = used.length ? used : good;
+  const wrong = good.filter((q) => q.wrong);
+  const [first, last] = span(
+    ...[main, wrong].map((list) => list.map((q) => q.strike)),
+    0,
+  );
+  const across = last - first || 0.1 * first;
+  const [min, max] = [first - 0.04 * across, last + 0.04 * across];
   const curves = expiries.map((years) =>
     problem ? [] : rows(pricer.surface_curve(years, min, max, 61), 2),
   );
-  const levels = [...good.map((q) => q.vol), ...curves.flat().map(([, v]) => v)];
-  const [least, most] = [Math.min(...levels), Math.max(...levels)];
+  const [least, most] = span(
+    [...main.map((q) => q.vol), ...curves.flat().map(([, v]) => v)],
+    wrong.map((q) => q.vol),
+    0.02,
+  );
   const room = 0.08 * (most - least) + 0.002;
+  const shown = good.filter(
+    (q) =>
+      q.strike >= min && q.strike <= max && q.vol >= least - room && q.vol <= most + room,
+  );
   const place = $("chart-quotes");
   while (place.children.length > expiries.length) place.lastChild.remove();
   while (place.children.length < expiries.length) {
@@ -1180,14 +1425,14 @@ function showQuotes() {
     const figure = place.children[i];
     figure.querySelector("figcaption").textContent = duration(years);
     const here = good.filter((q) => q.years === years);
-    const levels = [...new Set(here.map((q) => q.strike))].sort((a, b) => a - b);
     const at = (strike) => here.filter((q) => q.strike === strike);
     draw(figure, {
       x: { min, max, label: "Strike", format: decimals },
       y: { min: Math.max(0, least - room), max: most + room, format: percentAxis },
       lines: [{ points: curves[i], color: "var(--gain)" }],
       // The faint ones first, so that the others end up on top.
-      dots: here
+      dots: shown
+        .filter((q) => q.years === years)
         .toSorted((a, b) => b.spare - a.spare || a.put - b.put)
         .map(({ strike, vol, put, spare, wrong }) => ({
           x: strike,
@@ -1195,40 +1440,58 @@ function showQuotes() {
           color: wrong ? "var(--loss)" : spare ? "var(--faint)" : "var(--ink)",
           ring: put,
         })),
-      rows: levels.map((strike) => [
-        strike,
-        at(strike).find((q) => !q.put)?.vol,
-        at(strike).find((q) => q.put)?.vol,
-        at(strike)[0].fitted,
-      ]),
+      rows: strikes
+        .filter((strike) => at(strike).length)
+        .map((strike) => [
+          strike,
+          at(strike).find((q) => !q.put)?.vol,
+          at(strike).find((q) => q.put)?.vol,
+          at(strike)[0].fitted,
+        ]),
       columns: [
-        { name: "Strike", format: money },
+        { name: "Strike", format: level },
         { name: "call", format: (v) => percent(v, 2), mark: false },
         { name: "put", format: (v) => percent(v, 2), mark: false },
         { name: "fitted", format: (v) => percent(v, 2), color: "var(--gain)" },
       ],
+      everyRow: true,
     });
   });
+  $("spare-key").hidden = !shown.some((q) => q.spare);
+  $("wrong-key").hidden = !shown.some((q) => q.wrong);
 
-  $("spare-key").hidden = !quotes.some((q) => q.spare);
-  $("wrong-key").hidden = !good.some((q) => q.wrong);
+  showChecks(gaps, thin, problem);
+  showGap(problem);
+}
+
+/**
+ * Prices that look wrong, curves that offer free money, and expiries that are too
+ * thin for a curve.
+ */
+function showChecks(gaps, thin, problem) {
+  const { quotes, parity, expiries } = openChain();
+  const when = (years) => (expiries.length > 1 ? ` in ${duration(years)}` : "");
   const wrong = quotes.filter((q) => q.wrong);
   const checks = wrong.slice(0, 4).map(({ put, strike, years, price, vol, fitted }) => {
-    const name = `the ${money(strike)} ${put ? "put" : "call"} in ${duration(years)}`;
-    return Number.isFinite(vol)
-      ? `The price of ${name} looks old or wrong, so it is left out: ${money(price)} means ${percent(vol)} volatility, and the curve says ${percent(fitted)}.`
-      : `No volatility explains ${money(price)} for ${name}, so it is left out.`;
+    const name = `the ${level(strike)} ${put ? "put" : "call"}${when(years)}`;
+    if (!Number.isFinite(vol)) {
+      return `No volatility explains ${money(price)} for ${name}, so it is left out.`;
+    }
+    const curve = Number.isFinite(fitted)
+      ? `, and the curve says ${percent(fitted)}`
+      : "";
+    return `The price of ${name} looks old or wrong, so it is left out: ${money(price)} means ${percent(vol)} volatility${curve}.`;
   });
   if (wrong.length > 4)
     checks.push(`The same goes for ${plural(wrong.length - 4, "other quote")}.`);
   if (!wrong.length) checks.push("No price looks old or wrong.");
   // Where neither of the two is known to be wrong.
-  const odd = parity.odd.filter(
+  const odd = (parity?.odd ?? []).filter(
     ([strike, years]) => !wrong.some((q) => q.strike === strike && q.years === years),
   );
   for (const [strike, years, gap] of odd.slice(0, 4)) {
     checks.push(
-      `The call or the put at ${money(strike)} in ${duration(years)} looks wrong. Together they are ${money(Math.abs(gap))} out of line with the other strikes.`,
+      `The call or the put at ${level(strike)}${when(years)} looks wrong. Together they are ${money(Math.abs(gap))} out of line with the other strikes.`,
     );
   }
   if (odd.length > 4)
@@ -1236,80 +1499,78 @@ function showQuotes() {
   for (const [strike, near, far] of gaps) {
     checks.push(
       far
-        ? `Near ${money(strike)}, options for ${duration(far)} are too cheap beside those for ${duration(near)}: buying one and selling the other would be free money.`
-        : `The curve for ${duration(near)} bends too sharply near ${money(strike)}: a butterfly there would cost less than nothing.`,
+        ? `Near ${level(strike)}, options for ${duration(far)} are too cheap beside those for ${duration(near)}: buying one and selling the other would be free money.`
+        : `The curve for ${duration(near)} bends too sharply near ${level(strike)}: a butterfly there would cost less than nothing.`,
     );
   }
   if (!problem && !gaps.length) {
     checks.push(
-      "The curves offer no free money: no butterfly or calendar spread has a price below zero.",
+      expiries.length > 1
+        ? "The curves offer no free money: no butterfly or calendar spread has a price below zero."
+        : "The curve offers no free money: no butterfly has a price below zero.",
+    );
+  }
+  if (!problem && thin.length) {
+    checks.push(
+      `Too few strikes for a curve of its own: ${thin.map(duration).join(", ")}. The line there follows from the other expiries.`,
     );
   }
   $("quote-checks").replaceChildren(...checks.map((text) => element("li", {}, text)));
+}
 
-  const [strike, days] = [read("gapStrike"), read("gapDays")];
+/** The price of an option that is not among the quotes. */
+function showGap(problem) {
   if (problem) {
     $("gap-text").textContent = "This needs fitted curves.";
     return;
   }
-  const years = days / 365;
-  const vol = pricer.surface_curve(years, strike, strike, 1)[1];
-  const [call, put] = [0, 1].map(
-    (kind) => pricer.quote(kind, 0, spot, strike, years, vol, rate, dividend)[0],
-  );
+  const { spot, rate, dividend, strikes, expiries } = openChain();
+  const [strike, years] = [read("gapStrike"), read("gapDays") / 365];
+  const [prices, refused] = attempt(() => {
+    const [, vol] = pricer.surface_curve(years, strike, strike, 1);
+    const market = [spot, strike, years, vol, rate / 100, dividend / 100];
+    return [vol, ...[0, 1].map((kind) => pricer.quote(kind, 0, ...market)[0])];
+  });
+  if (refused) {
+    $("gap-text").textContent = sentence(refused);
+    return;
+  }
+  const [vol, call, put] = prices;
   const known =
-    strike >= Math.min(...strikes) &&
-    strike <= Math.max(...strikes) &&
-    years >= expiries[0] &&
-    years <= expiries.at(-1);
+    strike >= strikes[0] &&
+    strike <= strikes.at(-1) &&
+    years > expiries[0] - 1e-9 &&
+    years < expiries.at(-1) + 1e-9;
   $("gap-text").textContent =
     `At ${percent(vol)} volatility, the call is worth ${money(call)} and the put ${money(put)}.` +
     (known ? "" : " This lies outside the quotes, so treat it as a guess.");
 }
 
-/** The rates that calls and puts agree on, and the pairs that are out of line. */
-function readRates(spot) {
-  let found, odd;
-  try {
-    found = rows(pricer.chain_parity(spot), 6);
-    odd = rows(pricer.chain_suspects(spot), 3);
-  } catch (error) {
-    return { problem: refusal(error), odd: [] };
-  }
-  const [[, , , ...all], ...expiries] = found;
-  const inputs = ["chainRate", "chainDividend"];
-  const best = all.slice(0, 2).map((v) => Number((100 * v).toFixed(2)) + 0);
-  const [rate, dividend] = best.map((v) => percent(v / 100, 2));
-  const possible = inputs.every(
-    (key, i) => best[i] >= FIELDS[key].low && best[i] <= FIELDS[key].high,
-  );
-  return {
-    rate,
-    dividend,
-    error: all[2],
-    expiries,
-    odd,
-    // Whether these are the rates in the inputs, and what to change them to.
-    entered: inputs.every((key, i) => percent(read(key) / 100, 2) === [rate, dividend][i]),
-    inputs: possible && Object.fromEntries(inputs.map((key, i) => [key, best[i]])),
-  };
-}
-
-function showRates({ problem, rate, dividend, error, expiries, entered, inputs }) {
-  const [text, button, table] = [$("rates-text"), $("use-rates"), $("rates")];
-  button.hidden = !inputs;
-  button.value = JSON.stringify(inputs);
-  table.hidden = $("rates-note").hidden = Boolean(problem);
-  if (problem) {
-    text.textContent = `These quotes cannot tell. ${sentence(problem)}`;
+/** The rates and forward prices that the calls and puts agree on. */
+function showRates(entered) {
+  const { parity, reason } = openChain();
+  const [text, table] = [$("rates-text"), $("rates")];
+  const typed = CHAIN.slice(2).some((key) => state[key] != null);
+  $("use-rates").hidden = !typed || !parity;
+  table.hidden = $("rates-note").hidden = !parity;
+  if (!parity) {
+    text.textContent = `These quotes cannot tell. ${sentence(reason)}`;
     return;
   }
+  const [rate, dividend] = [parity.rate, parity.dividend].map((v) => percent(v, 2));
+  const guess = guessesDividend();
   text.textContent =
-    `These quotes fit best with an interest rate of ${rate} and a dividend yield of ${dividend}` +
-    (Number.isFinite(error) ? `, give or take ${decimals(100 * error, 2)} points.` : ".") +
-    (entered
-      ? " Those are the rates entered."
-      : ` The rates entered are ${percent(read("chainRate") / 100, 2)} and ${percent(read("chainDividend") / 100, 2)}.`);
+    `These quotes fit best with an interest rate of ${rate}` +
+    (guess ? "" : ` and a dividend yield of ${dividend}`) +
+    (Number.isFinite(parity.error)
+      ? `, give or take ${decimals(100 * parity.error, 2)} points.`
+      : ".") +
+    (guess
+      ? " Dividends would show with the share price or a second expiry. Until then they count as 0."
+      : "") +
+    (String(entered) === String([rate, dividend])
+      ? ""
+      : ` With what you entered, this page uses ${entered[0]} and ${entered[1]}.`);
 
   const names = [
     "Expiry",
@@ -1322,7 +1583,7 @@ function showRates({ problem, rate, dividend, error, expiries, entered, inputs }
   const cells = (kind, texts) => texts.map((text) => element(...kind, text));
   table.replaceChildren(
     element("tr", {}, ...cells(["th", { scope: "col" }], names)),
-    ...expiries.map(([years, pairs, forward, rate, dividend, error]) =>
+    ...parity.expiries.map(([years, pairs, forward, rate, dividend, error]) =>
       element(
         "tr",
         {},
@@ -1494,7 +1755,7 @@ async function update() {
   $("main").setAttribute("aria-busy", "true");
   showInputs();
   try {
-    localStorage.setItem("options-lab", JSON.stringify(state));
+    localStorage.setItem("options-lab-2", JSON.stringify(state));
   } catch {
     // Without storage the inputs are simply not remembered.
   }
@@ -1503,10 +1764,12 @@ async function update() {
     await SHOW[view](run);
   } catch (error) {
     $("main").classList.add("broken");
+    const titles = {
+      quotes: "Those quotes can’t be read",
+      portfolio: "That book can’t be read",
+    };
     headline(
-      { quotes: "Those quotes can’t be read", portfolio: "That book can’t be read" }[
-        view
-      ] ?? "That can’t be priced",
+      error.title ?? titles[view] ?? "That can’t be priced",
       sentence(error.message),
     );
     refusal(error);
@@ -1540,7 +1803,7 @@ function openView() {
 function restore() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem("options-lab")) ?? {};
+    saved = JSON.parse(localStorage.getItem("options-lab-2")) ?? {};
   } catch {
     // Nothing usable was stored.
   }
@@ -1559,17 +1822,85 @@ function restore() {
   }
 }
 
+// ---------------------------------------------------------------- Opening quotes
+
+/** Puts other quotes in the box. They come with a market of their own. */
+function changeQuotes(text, days = null) {
+  for (const key of [...CHAIN, "gapStrike", "gapDays"]) state[key] = null;
+  Object.assign(state, { chain: text, chainDays: days });
+  $("chain-expiry").value = $("chain-expiry-note").textContent = "";
+  // An input that is being typed in would keep its old value.
+  if (document.activeElement.id in FIELDS) document.activeElement.blur();
+}
+
+/**
+ * Days from the last trading until the options expire at 3:30 pm. That is when
+ * the exchanges in India close. They open at 9:15 am and rest at weekends.
+ */
+function daysUntil(expiry, now) {
+  const at = (days, ...time) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, ...time);
+  let last = now < at(0, 9, 15) ? at(-1, 15, 30) : new Date(Math.min(now, at(0, 15, 30)));
+  while (last.getDay() % 6 === 0) {
+    last = new Date(last.getFullYear(), last.getMonth(), last.getDate() - 1, 15, 30);
+  }
+  return Math.round((10 * (expiry - last)) / 864e5) / 10;
+}
+
+/** Sets the days left from a date, as they were at the time of the table. */
+function setExpiry(date, now = new Date()) {
+  const [year, month, day] = date.split("-").map(Number);
+  const days = daysUntil(new Date(year, month - 1, day, 15, 30), now);
+  const { low, high } = FIELDS.chainDays;
+  state.chainDays = days >= low && days <= high ? days : null;
+  $("chain-expiry-note").textContent = days < low ? "That day is over." : "";
+}
+
+/** Reads a file into the box. Nothing leaves the device. */
+async function openFile(file) {
+  if (file.size > 2e6)
+    throw new PricingError("this file is too large for a list of options");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const starts = (...start) => start.every((byte, i) => bytes[i] === byte);
+  if (starts(0x50, 0x4b) || starts(0xd0, 0xcf)) {
+    throw new PricingError(
+      "this is an Excel file. Save it as CSV in Excel, then open that",
+    );
+  }
+  // Excel writes its Unicode text files in UTF-16.
+  const text = new TextDecoder(starts(0xff, 0xfe) ? "utf-16le" : "utf-8").decode(bytes);
+  changeQuotes(text.trim());
+  // Exchanges often put the expiry in the name, such as NIFTY-18-Jul-2024.csv.
+  const [, day, month, year] = file.name.match(/(\d{1,2})-([A-Z][a-z]{2})-(\d{4})/) ?? [];
+  const number = "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(month) / 3 + 1;
+  if (openChain().undated && Number.isInteger(number) && number > 0) {
+    const date = [year, number, day]
+      .map((part) => String(part).padStart(2, "0"))
+      .join("-");
+    $("chain-expiry").value = date;
+    setExpiry(date, new Date(file.lastModified));
+  }
+}
+
+// ---------------------------------------------------------------- Starting
+
 async function start() {
-  const names = ["options_pricer.wasm", "sample_chain.csv", "sample_book.csv"];
+  const names = [
+    "options_pricer.wasm",
+    "sample_chain.csv",
+    "sample_table.csv",
+    "sample_book.csv",
+  ];
   const files = names.map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url));
     if (!response.ok) throw new Error(`${name}: ${response.status}`);
     return response;
   });
-  const [engine, quotes, positions] = await Promise.all(files);
+  const [engine, ...texts] = await Promise.all(files);
   pricer = await loadPricer(await engine.arrayBuffer());
-  samples.chain = (await quotes.text()).trim();
-  samples.book = (await positions.text()).trim();
+  [samples.chain, exchangeTable, samples.book] = await Promise.all(
+    texts.map(async (response) => (await response.text()).trim()),
+  );
 
   addChoices("put", "put", [
     [0, "Call"],
@@ -1595,6 +1926,7 @@ async function start() {
   addFields("hedging-fields", ["real", "cost"]);
   addFields("smile-fields", ["v0", "theta", "kappa", "xi", "rho"]);
   addFields("book-fields", ["bookSpot", "bookRate", "bookDividend", "bookDays"]);
+  addFields("days-fields", ["chainDays"]);
   addFields("quotes-fields", ["chainSpot", "chainRate", "chainDividend"]);
   addFields("gap-fields", ["gapStrike", "gapDays"]);
   addGrid();
@@ -1618,16 +1950,40 @@ async function start() {
       refresh();
     });
   onClick("centre", centre);
-  for (const box of Object.keys(samples)) {
-    onClick(`sample-${box}`, () => {
-      const inputs = Object.entries(DEFAULTS).filter(([key]) => key.startsWith(box));
-      Object.assign(state, Object.fromEntries(inputs));
-    });
-  }
+  onClick("sample-book", () => {
+    const inputs = Object.entries(DEFAULTS).filter(([key]) => key.startsWith("book"));
+    Object.assign(state, Object.fromEntries(inputs));
+  });
+  onClick("sample-chain", () => changeQuotes(null));
+  onClick("sample-table", () => changeQuotes(exchangeTable, 30));
   onClick("reset", () => Object.assign(state, DEFAULTS));
-  onClick("use-rates", () => Object.assign(state, JSON.parse($("use-rates").value)));
+  onClick("use-rates", () => {
+    for (const key of ["chainSpot", "chainRate", "chainDividend"]) state[key] = null;
+  });
   onClick("use-implied", () => {
     state.vol = Number($("use-implied").value);
+  });
+  $("chain").addEventListener("paste", ({ target }) => {
+    // Pasting over everything means a new table.
+    const { selectionStart, selectionEnd, value } = target;
+    if (selectionStart === 0 && selectionEnd === value.length) changeQuotes("");
+  });
+  $("chain-expiry").addEventListener("input", ({ target }) => {
+    if (target.value) setExpiry(target.value);
+    refresh();
+  });
+  $("open-chain").addEventListener("click", () => $("chain-file").click());
+  $("chain-file").addEventListener("change", async ({ target }) => {
+    const [file] = target.files;
+    target.value = ""; // so that the same file can be opened again
+    if (!file) return;
+    try {
+      await openFile(file);
+      refresh();
+    } catch (error) {
+      $("chain-read").textContent = sentence(refusal(error));
+      $("chain-read").classList.add("error");
+    }
   });
   addEventListener("hashchange", openView);
   const form = $("inputs");

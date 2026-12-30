@@ -181,6 +181,7 @@ fn mistakes_are_explained() {
         ("call,100,1,-", "price `-` is not a number"),
         ("call,100,0,8", "expiry `0` is not"),
         ("call,100,28-Jan-2027,8", "expiry `28-Jan-2027` is not"),
+        ("call,100,20270128,8", "expiry `20270128` means over 100"),
     ] {
         let error = list(row).unwrap_err();
         assert!(error.message.contains(expected), "{error} for {row}");

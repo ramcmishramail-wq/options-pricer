@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Options pricing lab</title>
-<meta name="claude:search" content="An interactive options pricing calculator. Set a share price, strike, volatility and dates to price calls, puts and multi-leg strategies, see the Greeks and the early-exercise boundary, simulate delta hedging, shape a volatility smile, paste your own option quotes and compare pricing methods. Paste a portfolio of options for its value, Greeks, stress test and bad-week loss. A teal band states each result in one sentence above large charts.">
+<meta name="claude:search" content="An interactive options pricing calculator. Set a share price, strike, volatility and dates to price calls, puts and multi-leg strategies, see the Greeks and the early-exercise boundary, simulate delta hedging, shape a volatility smile, paste your own option quotes or an exchange's option table, and compare pricing methods. Paste a portfolio of options for its value, Greeks, stress test and bad-week loss. A teal band states each result in one sentence above large charts.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b5d63'/%3E%3Cpath d='M6 22h9L26 8' fill='none' stroke='white' stroke-width='3.5'/%3E%3C/svg%3E">
@@ -31,7 +31,7 @@
     </nav>
     <div class="result">
       <h1 id="headline" aria-live="polite">Loading the pricing engine</h1>
-      <p id="summary">It is about 350 KB and runs in your browser.</p>
+      <p id="summary">It is about 430 KB and runs in your browser.</p>
     </div>
   </div>
 </header>
@@ -103,12 +103,25 @@
     </section>
 
     <section data-view="quotes">
-      <label for="chain">Quotes, one per line</label>
-      <textarea id="chain" rows="12" spellcheck="false" aria-describedby="chain-help"></textarea>
-      <p class="help" id="chain-help">Type, strike, expiry in years (or 30d for 30 days), price. Paste from a spreadsheet or a CSV file. The first line names the columns. Each expiry needs five strikes. The quotes shown are made up.</p>
+      <label for="chain">Paste an option table or a list of quotes</label>
+      <textarea id="chain" rows="12" spellcheck="false" aria-describedby="chain-read chain-help"></textarea>
+      <p class="help" id="chain-read" role="status"></p>
+      <div class="pair">
+        <button type="button" id="open-chain">Open a file</button>
+        <button type="button" id="sample-table">Sample table</button>
+        <button type="button" id="sample-chain">Sample list</button>
+        <input type="file" id="chain-file" hidden>
+      </div>
+      <div class="fields" id="days-fields">
+        <div class="field">
+          <label for="chain-expiry">Expiry date</label>
+          <div class="box"><input type="date" id="chain-expiry" aria-describedby="chain-expiry-note"></div>
+          <small id="chain-expiry-note"></small>
+        </div>
+      </div>
       <div class="fields" id="quotes-fields"></div>
-      <button type="button" id="use-rates">Read both rates from the quotes</button>
-      <button type="button" id="sample-chain">Restore the sample</button>
+      <button type="button" id="use-rates">Read these from the quotes</button>
+      <p class="help" id="chain-help">A table is what exchanges show: one strike per line, with the calls left of it and the puts right. A list has the columns type, strike, expiry and price, where 0.5 is half a year and 30d is 30 days. Both stay on your device.</p>
     </section>
     <button type="button" id="reset" data-view="option strategy hedging methods smile">Reset every input</button>
   </form>

@@ -106,7 +106,7 @@ Volatility recovered from the price: 25.00%
 
 ![The page showing the profit and loss of an iron condor](docs/page.png)
 
-The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, a surface fitted to quotes that you paste, and a race between the pricing methods.
+The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, a surface fitted to your own quotes, and a race between the pricing methods.
 
 Its source is in `web/`. To run it yourself, build it and open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
 
@@ -216,6 +216,10 @@ No static arbitrage within 3 standard deviations.
 ```
 
 Real tables are messier than a textbook. Options that nobody bids for have no usable price, buyers and sellers of others are hundreds of points apart, and some prices are hours old. So the price halfway between bid and ask counts for less the further the two are apart. At each strike the curve follows the option that is out of the money, and prices far off the curve through the others are left out. [How this is done](docs/methods.md#volatility-surface), and how much it helps, is in the guide.
+
+[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does the same without a command line. Paste the table under "Your quotes" or open the file there, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that. The page takes everything else from the prices, and the table stays on your device.
+
+![The page with the curve fitted to the sample table, and the two old prices it left out](docs/quotes.png)
 
 The table in [`data/sample_table.csv`](data/sample_table.csv) is made up by [`examples/sample_table.rs`](examples/sample_table.rs), from an index at 24,012.35 and an interest rate of 6.5%. Two of its prices are old on purpose, and the command found both. The options expire too soon to pin down the rate, but the curve does not depend on it: the forward price is what counts.
 

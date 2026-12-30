@@ -195,7 +195,7 @@ For one expiry, write total variance $w = \sigma^2 T$ as a function of $k = \ln(
 w(k) = a + b\left(\rho (k - m) + \sqrt{(k-m)^2 + s^2}\right).
 ```
 
-It has straight wings, as theory requires, and five parameters that each do something visible. Between expiries $w$ is interpolated linearly at fixed $k$.
+It has straight wings, as theory requires, and five parameters that each do something visible. Between expiries $w$ is interpolated linearly at fixed $k$. An expiry with fewer than five strikes is too thin for a curve of its own, so it is treated like a day between the others.
 
 **Which quotes to follow.** A curve is only as good as the prices behind it, and least squares lets one bad price bend the whole curve. So the library chooses the quotes first:
 

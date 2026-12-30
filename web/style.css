@@ -402,6 +402,14 @@ figure:has(.heat) {
 .panels svg {
   --height: 250px;
 }
+.panels > :only-child svg {
+  --height: clamp(270px, 40vw, 440px);
+}
+/* The numbers behind a long option table scroll in a window of their own. */
+.panels .scroll {
+  max-height: 380px;
+  overflow-y: auto;
+}
 
 /* Inputs */
 form {
@@ -427,6 +435,13 @@ form h2 {
 }
 .pair > * {
   flex: 1 0 auto;
+}
+/* Three of these fit side by side on a phone. */
+.pair > button {
+  padding-inline: 4px;
+}
+.pair:has(> button) {
+  gap: 8px;
 }
 .choice {
   display: flex;
@@ -521,6 +536,10 @@ form section > label {
 }
 .box input::-webkit-inner-spin-button {
   display: none;
+}
+.box input[type="date"] {
+  min-width: 0;
+  font-size: 18px;
 }
 .box span {
   color: var(--soft);

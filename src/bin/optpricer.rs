@@ -151,7 +151,15 @@ impl Args {
             Some(days) => parse_number(days).map(|d| d / 365.0),
             None => parse_number(&text),
         };
-        years.ok_or_else(|| format!("--expiry: `{text}` is not a number of years or days (90d)"))
+        match years {
+            Some(years) if years > 100.0 => Err(format!(
+                "--expiry: `{text}` means over 100 years. Write the time left in years or days (90d)"
+            )),
+            Some(years) => Ok(years),
+            None => Err(format!(
+                "--expiry: `{text}` is not a number of years or days (90d)"
+            )),
+        }
     }
 
     /// Market without a volatility, for commands that do not take one.
@@ -779,10 +787,11 @@ fn cmd_surface(a: Args) -> CliResult<String> {
             percent(s.rmse, 3)
         );
     }
+    let has_curve = |expiry: f64| surface.slices().iter().any(|s| s.expiry == expiry);
     let _ = write!(
         out,
         "\nThe curves follow {} of the {} quotes.",
-        used.len(),
+        used.iter().filter(|q| has_curve(q.expiry)).count(),
         quotes.len()
     );
     let spare = |v: &&Verdict| matches!(v, Verdict::Spare(_) | Verdict::Vague);
@@ -794,6 +803,15 @@ fn cmd_surface(a: Args) -> CliResult<String> {
                 " Another {n} are in the money and say less about volatility."
             );
         }
+    }
+    let mut thin: Vec<f64> = quotes.iter().map(|q| q.option.expiry).collect();
+    thin.sort_by(f64::total_cmp);
+    thin.dedup();
+    for expiry in thin.into_iter().filter(|&expiry| !has_curve(expiry)) {
+        let _ = writeln!(
+            out,
+            "Expiry {expiry:.3} has too few usable strikes for a curve of its own."
+        );
     }
     for (q, verdict) in quotes.iter().zip(&verdicts) {
         let Vanilla { strike, expiry, .. } = q.option;

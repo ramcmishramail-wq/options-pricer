@@ -260,18 +260,49 @@ fn arbitrage_is_reported() {
 }
 
 #[test]
-fn surface_needs_enough_strikes() {
+fn a_curve_needs_five_strikes() {
     let m = Market::new(100.0, 0.0, 0.0, 0.0);
-    let quotes: Vec<VolQuote> = (0..4)
-        .map(|i| VolQuote {
+    let quotes = |count: usize, expiry: f64, vol: f64| {
+        (0..count).map(move |i| VolQuote {
             strike: 90.0 + 5.0 * i as f64,
-            expiry: 1.0,
+            expiry,
+            vol,
+            error: 0.0,
+        })
+    };
+    let four: Vec<_> = quotes(4, 1.0, 0.2).collect();
+    assert!(Surface::fit(&m, &four).is_err());
+    assert!(Surface::fit(&m, &[]).is_err());
+
+    // An expiry with four does not stop the others.
+    let all: Vec<_> = quotes(5, 0.5, 0.2)
+        .chain(four)
+        .chain(quotes(6, 1.5, 0.3))
+        .collect();
+    let surface = Surface::fit(&m, &all).unwrap();
+    let expiries: Vec<f64> = surface.slices().iter().map(|s| s.expiry).collect();
+    assert_eq!(expiries, [0.5, 1.5]);
+    // Total variance halfway between 0.5 x 0.2^2 and 1.5 x 0.3^2.
+    let vol = surface.vol(100.0, 1.0).unwrap();
+    assert!((vol - 0.0775_f64.sqrt()).abs() < 1e-4, "{vol}");
+}
+
+#[test]
+fn a_forward_price_out_of_range_is_refused() {
+    let m = Market::new(100.0, -80.0, 0.0, 0.0);
+    let quotes: Vec<VolQuote> = (-2..=2)
+        .map(|i| VolQuote {
+            strike: m.forward(0.1) * (0.02 * f64::from(i)).exp(),
+            expiry: 0.1,
             vol: 0.2,
             error: 0.0,
         })
         .collect();
-    assert!(Surface::fit(&m, &quotes).is_err());
-    assert!(Surface::fit(&m, &[]).is_err());
+    let surface = Surface::fit(&m, &quotes).unwrap();
+    close(surface.vol(0.03, 0.1).unwrap(), 0.2, 1e-3, "near");
+    let error = surface.vol(100.0, 10.0).unwrap_err().to_string();
+    assert!(error.starts_with("forward price is 0,"), "{error}");
+    assert!(surface.local_vol(100.0, 10.0).is_err());
 }
 
 #[test]

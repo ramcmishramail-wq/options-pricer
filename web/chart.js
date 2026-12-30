@@ -12,7 +12,9 @@
 //   lines     { points: [[x, y], ...], color, width }
 //   rules     { x or y, label }: dashed reference lines
 //   notes     { x, y, text }: labels placed in the chart
-//   dots      { x, y, color, label, side, ring }: a ring fits around a dot
+//   dots      { x, y, color, label, side, ring }: a ring fits around a dot, and
+//             both get smaller where many stand side by side
+//   everyRow  whether the table lists every row, rather than a dozen of them
 
 export function element(name, attributes = {}, ...children) {
   const node = document.createElement(name);
@@ -203,10 +205,13 @@ function render(figure) {
   for (const { x: at, y: level, text } of spec.notes ?? []) {
     label(sx(at), sy(level) + 4, text, { class: "strong" });
   }
-  for (const { x: at, y: level, color, label: text, side, ring } of spec.dots ?? []) {
+  const dots = spec.dots ?? [];
+  const apart = (right - left) / new Set(dots.map((dot) => dot.x)).size;
+  const size = Math.min(1, Math.max(0.5, apart / 24));
+  for (const { x: at, y: level, color, label: text, side, ring } of dots) {
     const look = ring
-      ? { r: 7, fill: "none", stroke: color, "stroke-width": 1.5 }
-      : { r: 5.5, fill: color, stroke: "var(--page)", "stroke-width": 2 };
+      ? { r: 7 * size, fill: "none", stroke: color, "stroke-width": 1.5 }
+      : { r: 5.5 * size, fill: color, stroke: "var(--page)", "stroke-width": 2 * size };
     out.push(shape("circle", { cx: sx(at), cy: sy(level), ...look }));
     if (!text) continue;
     const reach = textWidth(text, "600 13px Inter, system-ui, sans-serif") + 12;
@@ -284,8 +289,8 @@ function hide(figure) {
 }
 
 function fillTable(figure) {
-  const { rows, columns } = figure.spec;
-  const every = Math.ceil(rows.length / 13);
+  const { rows, columns, everyRow } = figure.spec;
+  const every = everyRow ? 1 : Math.ceil(rows.length / 13);
   const cells = (name, texts) =>
     element("tr", {}, ...texts.map((text) => element(name, {}, text)));
   figure.table.lastChild.replaceChildren(
