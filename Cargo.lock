@@ -4,4 +4,11 @@ version = 3
 
 [[package]]
 name = "options-pricer"
-version = "0.2.0"
+version = "0.3.0"
+
+[[package]]
+name = "options-pricer-web"
+version = "0.3.0"
+dependencies = [
+ "options-pricer",
+]

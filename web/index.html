@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Options pricing lab</title>
+<meta name="claude:search" content="An interactive options pricing calculator. Set a share price, strike, volatility and dates to price calls, puts and multi-leg strategies, see the Greeks and the early-exercise boundary, simulate delta hedging, shape a volatility smile, paste your own option quotes and compare pricing methods. A teal band states each result in one sentence above large charts.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b5d63'/%3E%3Cpath d='M6 22h9L26 8' fill='none' stroke='white' stroke-width='3.5'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Libre+Caslon+Text&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <div class="wide">
+    <div class="top">
+      <strong>Options pricing lab</strong>
+      <a href="https://github.com/ramcmishramail-wq/options-pricer">Code on GitHub</a>
+    </div>
+    <nav aria-label="Views" id="nav">
+      <a href="#option">Option</a>
+      <a href="#strategy">Strategies</a>
+      <a href="#hedging">Hedging</a>
+      <a href="#smile">Smile</a>
+      <a href="#quotes">Your quotes</a>
+      <a href="#methods">Methods</a>
+    </nav>
+    <div class="result">
+      <h1 id="headline" aria-live="polite">Loading the pricing engine</h1>
+      <p id="summary">It is about 250 KB and runs in your browser.</p>
+    </div>
+  </div>
+</header>
+
+<main class="wide" id="main" hidden>
+  <div class="picture">
+    <figure id="chart-option" data-view="option">
+      <figcaption>Value of the option, per share</figcaption>
+    </figure>
+    <figure id="chart-strategy" data-view="strategy">
+      <figcaption>Profit or loss, per share</figcaption>
+    </figure>
+    <figure id="chart-hedging" data-view="hedging">
+      <figcaption>Seller’s final profit or loss, per share</figcaption>
+    </figure>
+    <figure id="chart-smile" data-view="smile">
+      <figcaption>Volatility implied by the model’s prices</figcaption>
+    </figure>
+    <div id="chart-quotes" class="panels" data-view="quotes"></div>
+    <ol id="chart-methods" class="methods" data-view="methods"></ol>
+  </div>
+
+  <form id="inputs" autocomplete="off">
+    <div id="positions" class="choice many" role="radiogroup" aria-label="Position" data-view="strategy"></div>
+    <div class="pair" data-view="option hedging methods">
+      <div id="put" class="choice" role="radiogroup" aria-label="Type"></div>
+      <div id="american" class="choice" role="radiogroup" aria-label="Exercise" data-view="option methods"></div>
+    </div>
+    <div class="fields" id="contract" data-view="option strategy hedging methods"></div>
+
+    <section data-view="strategy">
+      <h2>Strikes</h2>
+      <div class="fields" id="strikes"></div>
+      <button type="button" id="centre">Centre on the share price</button>
+    </section>
+
+    <section data-view="hedging">
+      <h2>What the market really does</h2>
+      <div class="fields" id="hedging-fields"></div>
+      <h2>Adjust the hedge</h2>
+      <div id="every" class="choice many" role="radiogroup" aria-label="Adjust the hedge"></div>
+    </section>
+
+    <section data-view="smile">
+      <div id="presets" class="choice many"></div>
+      <div class="fields one" id="smile-fields"></div>
+    </section>
+
+    <section data-view="quotes">
+      <label for="chain">Quotes, one per line</label>
+      <textarea id="chain" rows="12" spellcheck="false" aria-describedby="chain-help"></textarea>
+      <p class="help" id="chain-help">Type, strike, expiry in years, price. Paste from a spreadsheet or a CSV file. The first line names the columns. Each expiry needs five strikes. The quotes shown are made up.</p>
+      <div class="fields" id="quotes-fields"></div>
+      <button type="button" id="sample">Restore the sample</button>
+    </section>
+    <button type="button" id="reset" data-view="option strategy hedging methods smile">Reset every input</button>
+  </form>
+
+  <div class="more">
+    <section data-view="option">
+      <dl class="figures" id="figures-option"></dl>
+    </section>
+    <div class="columns" data-view="option">
+      <section>
+        <h2>When to exercise early</h2>
+        <p id="boundary-text"></p>
+        <figure id="chart-boundary"><figcaption>Share price at which to exercise</figcaption></figure>
+      </section>
+      <section>
+        <h2>What the market expects</h2>
+        <p>Enter the price you see quoted for this option, and read off the volatility behind it.</p>
+        <div class="fields one" id="market-fields"></div>
+        <p id="implied-text" class="answer"></p>
+        <button type="button" id="use-implied">Use this volatility</button>
+      </section>
+    </div>
+
+    <section data-view="strategy">
+      <dl class="figures" id="figures-strategy"></dl>
+      <p class="note">The chance of profit assumes the share price grows at the interest rate, less dividends, with the volatility above. That is the assumption behind the prices, not a forecast. Interest on the cost is ignored.</p>
+    </section>
+
+    <section data-view="hedging">
+      <dl class="figures" id="figures-hedging"></dl>
+    </section>
+    <section data-view="hedging">
+      <h2>How often is often enough?</h2>
+      <p>Adjusting four times as often halves the error when trading is free. Every adjustment also costs money, so there is a point where more hedging makes things worse.</p>
+      <ol class="bars" id="frequencies"></ol>
+    </section>
+
+    <section data-view="smile">
+      <h2>What the smile says about the share price</h2>
+      <p id="density-text"></p>
+      <figure id="chart-density"><figcaption>Chance of each share price in six months</figcaption></figure>
+      <p class="note">The curves come from the Heston model, where volatility itself moves at random and drifts back to a long-run level. The share price is 100, with no interest or dividends.</p>
+    </section>
+
+    <div class="columns" data-view="quotes">
+      <section>
+        <h2>Price an option nobody quotes</h2>
+        <p>The fitted curves fill the gaps between strikes and between expiries.</p>
+        <div class="fields" id="gap-fields"></div>
+        <p id="gap-text" class="answer"></p>
+      </section>
+      <section>
+        <h2>Checks on the quotes</h2>
+        <ul id="quote-checks"></ul>
+      </section>
+    </div>
+
+    <section data-view="methods">
+      <p class="note" id="methods-note"></p>
+    </section>
+    <section data-view="methods">
+      <h2>Why the shape of a tree matters</h2>
+      <p>Both trees approach the right price as they take more steps. The textbook tree swings above and below it, because each extra step puts the strike in a different place between the final prices. The Leisen-Reimer tree is built around the strike, so it settles much sooner.</p>
+      <figure id="chart-convergence"><figcaption>Price from a tree with few steps</figcaption></figure>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="wide">
+    <p>Everything is calculated on your device by the <a href="https://github.com/ramcmishramail-wq/options-pricer">options-pricer</a> library, written in Rust. Nothing you type is sent anywhere. The <a href="https://github.com/ramcmishramail-wq/options-pricer/blob/main/docs/methods.md">methods guide</a> explains the maths.</p>
+    <p>For learning and research. It is not investment advice.</p>
+  </div>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

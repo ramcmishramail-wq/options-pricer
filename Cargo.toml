@@ -1,6 +1,6 @@
 [package]
 name = "options-pricer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.74"
 description = "Option pricing with no dependencies: Black-Scholes, trees, finite differences, Monte Carlo, Heston, Greeks and implied volatility"
@@ -18,6 +18,17 @@ path = "src/bin/optpricer.rs"
 
 [dependencies]
 
+[workspace]
+members = ["web"]
+
 # The numerical tests are slow without optimisation.
 [profile.test]
 opt-level = 3
+
+# Small, fast WebAssembly for the page in web/.
+[profile.web]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

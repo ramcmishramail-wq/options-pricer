@@ -13,7 +13,7 @@ Option pricing in Rust, with no dependencies. It prices the same contract severa
 | Barrier options | Reiner-Rubinstein closed form, Monte Carlo with a Brownian-bridge correction |
 | Asian options | closed form for a geometric average, Monte Carlo for an arithmetic one |
 | Digital options | closed form |
-| Multi-leg strategies | value, Greeks, break-evens, largest profit and loss |
+| Multi-leg strategies | value, Greeks, break-evens, largest profit and loss, chance of profit |
 
 It also has:
 
@@ -96,6 +96,21 @@ Volatility recovered from the price: 25.00%
 
 `cargo doc --open` shows the full reference.
 
+## In the browser
+
+The folder `web/` holds a page that runs the same library in your browser, compiled to WebAssembly. Move a slider and everything is priced again at once. Nothing you type leaves your device.
+
+![The page showing the profit and loss of an iron condor](docs/page.png)
+
+It has six views: one option with its Greeks and exercise boundary, multi-leg strategies, a hedging simulator, the volatility smile, a surface fitted to quotes that you paste, and a race between the pricing methods.
+
+```sh
+./web/build.sh
+python3 -m http.server --directory web
+```
+
+Then open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
+
 ## Early exercise
 
 An American put is worth exercising once the spot falls far enough. The finite-difference solver returns that boundary along with the price.
@@ -122,8 +137,11 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
 - **Against theory:** simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 
+- **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, and reloads it. Without Chrome, that part is skipped.
+
 ```sh
 cargo test
+./web/build.sh && node --test web/test.js
 ```
 
 ## Limits
@@ -145,10 +163,12 @@ This is a learning and research project, not investment advice.
 | `docs/methods.md` | the maths behind each method |
 | `examples/` | quickstart, timings, and the scripts behind the charts and sample data |
 | `tests/` | published values, cross-checks and command-line tests |
+| `web/` | the page, and the bindings that connect it to the library |
 
 ## References
 
 - Andersen (2008), *Simple and efficient simulation of the Heston stochastic volatility model*
+- Andersen and Lake (2019), *Robust high-precision option pricing by Fourier transforms: contour deformations and double-exponential quadrature*
 - Brennan and Schwartz (1977), *The valuation of American put options*
 - Cox, Ross and Rubinstein (1979), *Option pricing: a simplified approach*
 - Fang and Oosterlee (2008), *A novel pricing method for European options based on Fourier-cosine series expansions*

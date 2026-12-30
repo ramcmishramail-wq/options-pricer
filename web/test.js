@@ -1,0 +1,304 @@
+// Checks the WebAssembly build, and the page itself in Chrome if it is installed.
+// Run ./build.sh first, then: node --test test.js
+
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { test } from "node:test";
+import { loadPricer, PricingError } from "./pricer.js";
+
+const file = (name) => readFile(new URL(name, import.meta.url));
+const pricer = await loadPricer(await file("options_pricer.wasm"));
+
+function close(got, want, tolerance, what) {
+  assert.ok(Math.abs(got - want) <= tolerance, `${what}: got ${got}, want ${want}`);
+}
+
+test("European prices match the textbook", () => {
+  // Hull: S=42, K=40, r=10%, vol=20%, six months. Call 4.76, put 0.81.
+  const [call, , delta] = pricer.quote(0, 0, 42, 40, 0.5, 0.2, 0.1, 0);
+  const [put] = pricer.quote(1, 0, 42, 40, 0.5, 0.2, 0.1, 0);
+  close(call, 4.76, 0.005, "call");
+  close(put, 0.81, 0.005, "put");
+  close(delta, 0.7791, 0.0001, "delta");
+});
+
+test("every method agrees on an American put", () => {
+  // Longstaff and Schwartz (2001), table 1: 4.478 with 50 exercise dates a year.
+  const contract = [1, 1, 36, 40, 1, 0.2, 0.06, 0];
+  const [price, european, , , vega, , rho] = pricer.quote(...contract);
+  close(price, 4.486, 0.001, "tree");
+  assert.ok(european < price);
+  for (const method of [1, 2, 3, 4]) {
+    const [value, error] = pricer.price_by(method, ...contract);
+    close(value, price, 0.015 + 3 * error, `method ${method}`);
+  }
+
+  // Vega and rho come from differences: compare with wider ones.
+  const bump = (vol, rate) => pricer.quote(1, 1, 36, 40, 1, vol, rate, 0)[0];
+  close(vega, (bump(0.21, 0.06) - bump(0.19, 0.06)) / 0.02, 0.05, "vega");
+  close(rho, (bump(0.2, 0.065) - bump(0.2, 0.055)) / 0.01, 0.2, "rho");
+
+  const [vol] = pricer.implied(1, 1, 36, 40, 1, 0.06, 0, price);
+  close(vol, 0.2, 1e-6, "implied volatility");
+});
+
+test("curves run from one end to the other", () => {
+  const curve = pricer.value_curve(1, 1, 100, 0.25, 0.25, 0.05, 0, 50, 150, 11);
+  assert.equal(curve.length, 33);
+  assert.deepEqual([curve[0], curve[30]], [50, 150]);
+  // Deep in the money the put is exercised at once.
+  assert.deepEqual([curve[1], curve[2]], [50, 50]);
+
+  const boundary = pricer.exercise_boundary(1, 100, 0.25, 0.25, 0.05, 0);
+  const [yearsLeft, spot] = boundary.slice(-2);
+  close(yearsLeft, 0.25, 1e-12, "today");
+  assert.ok(spot > 80 && spot < 90);
+  // A call without dividends is never exercised early.
+  assert.deepEqual(pricer.exercise_boundary(0, 100, 0.25, 0.25, 0.05, 0), []);
+});
+
+test("an iron condor adds up", () => {
+  const legs = [4, 80, 90, 110, 120, 0.25];
+  const [cost, best, worst, chance, , , , , , low, high] = pricer.strategy(
+    ...legs,
+    100,
+    0.25,
+    0,
+    0,
+  );
+  close(best, -cost, 1e-12, "largest profit");
+  close(best + worst, 10, 1e-12, "width of a wing");
+  close(low, 90 + cost, 1e-9, "lower break-even");
+  close(high, 110 - cost, 1e-9, "upper break-even");
+  close(chance, 0.681, 0.001, "chance of profit");
+  const [, end] = pricer.strategy_curve(...legs, 100, 0.25, 0, 0, 100, 100, 1);
+  close(end, best, 1e-12, "profit in the middle");
+});
+
+test("hedging more often narrows the result", () => {
+  const spread = (times) =>
+    pricer.hedge(0, 100, 100, 0.25, 0.2, 0.05, 0, times, 0.2, 0, 4000)[2];
+  close(spread(16) / spread(64), 2, 0.2, "error when hedging four times as often");
+  const [, mean, , , worst, best, , ...results] = pricer.hedge(
+    0,
+    100,
+    100,
+    0.25,
+    0.2,
+    0.05,
+    0,
+    20,
+    0.2,
+    0,
+    4000,
+  );
+  assert.equal(results.length, 4000);
+  assert.ok(worst < mean && mean < best);
+  assert.ok(results.every((r, i) => i === 0 || r >= results[i - 1]));
+});
+
+test("a smile appears only when volatility moves", () => {
+  const vols = (xi) =>
+    pricer.smile(0.04, 2, 0.04, xi, -0.7, 0.5, 80, 120, 3).filter((_, i) => i % 2);
+  for (const vol of vols(0.001)) close(vol, 0.2, 1e-3, "flat");
+  const [low, middle, high] = vols(0.6);
+  assert.ok(low > middle && middle > high);
+
+  const rows = pricer.density(0.04, 2, 0.04, 0.6, -0.7, 0.5, 20, 220, 101);
+  const total = (column) =>
+    rows.reduce((sum, v, i) => sum + (i % 5 === column ? v : 0), 0);
+  close(total(1), 1, 1e-3, "all chances with the smile");
+  close(total(2), 1, 1e-3, "all chances with one volatility");
+});
+
+test("trees converge", () => {
+  const [exact, ...rows] = pricer.convergence(0, 0, 100, 95, 1, 0.2, 0.05, 0, 100, 101);
+  const [, , , steps, textbook, centred] = rows;
+  assert.equal(steps, 101);
+  close(centred, exact, 1e-3, "Leisen-Reimer");
+  close(textbook, exact, 5e-2, "Cox-Ross-Rubinstein");
+});
+
+test("the sample quotes give a clean surface", async () => {
+  pricer.write_text(await file("sample_chain.csv").then(String));
+  const quotes = pricer.read_chain(100, 0.04, 0.01);
+  assert.equal(quotes.length, 5 * 33);
+  assert.ok(quotes.every(Number.isFinite));
+  const slices = pricer.fit_chain(100, 0.04, 0.01);
+  assert.deepEqual([slices[0], slices[2], slices[4]], [0.25, 0.5, 1]);
+  for (const i of [1, 3, 5]) assert.ok(slices[i] < 1e-3);
+  assert.deepEqual(pricer.surface_arbitrage(), []);
+  const [strike, vol] = pricer.surface_curve(0.25, 100, 100, 1);
+  close(vol, quotes[5 * 5 + 4], 2e-3, `volatility at ${strike}`);
+});
+
+test("refused inputs explain themselves", () => {
+  const refuses = (call, message) =>
+    assert.throws(call, (e) => e instanceof PricingError && message.test(e.message));
+  refuses(() => pricer.quote(0, 0, -5, 100, 1, 0.2, 0, 0), /spot is -5/);
+  refuses(() => pricer.quote(0, 1, 100, 150, 9, 0.001, 0.5, 0), /volatility is too low/);
+  refuses(() => pricer.implied(0, 0, 100, 100, 1, 0, 0, 200), /no volatility/);
+  refuses(() => pricer.strategy(1, 110, 90, 0, 0, 1, 100, 0.2, 0, 0), /above the strike/);
+  pricer.write_text("type,strike,expiry,price\ncall,ten,1,2");
+  refuses(() => pricer.read_chain(100, 0, 0), /line 2: strike `ten`/);
+  refuses(() => pricer.fit_chain(100, 0, 0), /line 2/);
+  refuses(() => pricer.surface_arbitrage(), /no volatility surface/);
+});
+
+const VIEWS = {
+  option: /This American put is worth 7\.32/,
+  strategy: /This iron condor makes money between 90\.72 and 109\.28/,
+  hedging: /Hedged daily, 9 results in 10 fall between .1\.\d\d and 0\.\d\d/,
+  smile: /Low strikes carry 25% volatility, high strikes 14%/,
+  quotes: /The curves fit 33 quotes to within 0\.11 points/,
+  methods: /Four methods agree to within 0\.00\d/,
+};
+const chrome = ["google-chrome", "chromium", "chromium-browser"].find(
+  (name) => spawnSync(name, ["--version"]).status === 0,
+);
+
+test(
+  "the page works in Chrome",
+  { skip: !chrome && "no Chrome", timeout: 60_000 },
+  async (t) => {
+    const page = await openPage(t);
+
+    for (const [view, expected] of Object.entries(VIEWS)) {
+      await t.test(`the ${view} view shows its result`, async () => {
+        const { headline, html } = await page.act(view, `click('nav [href="#${view}"]')`);
+        assert.match(headline, expected);
+        assert.doesNotMatch(html, /NaN|undefined|Infinity/);
+      });
+    }
+
+    await t.test("a new input gives a new result", async () => {
+      await page.act("option", `click('nav [href="#option"]')`);
+      const { headline } = await page.act("option", `type("vol", 40); click("#put-0")`);
+      const [call] = pricer.quote(0, 1, 100, 105, 90 / 365, 0.4, 0.05, 0);
+      assert.equal(headline, `This American call is worth ${call.toFixed(2)}`);
+    });
+
+    await t.test("a wrong input is explained and changes nothing", async () => {
+      const before = await page.act("option", "");
+      const after = await page.act("option", `type("vol", -5)`);
+      assert.match(after.text, /Enter a number from/);
+      assert.equal(after.headline, before.headline);
+      await page.act("option", `type("vol", 40)`);
+    });
+
+    await t.test("the inputs survive a reload", async () => {
+      const before = await page.act("option", "");
+      await page.open();
+      assert.equal((await page.act("option", "")).headline, before.headline);
+    });
+
+    await t.test("quotes that cannot be read say where the problem is", async () => {
+      const quotes = "type,strike,expiry,price\\ncall,100,0.25,oops";
+      const { text } = await page.act(
+        "quotes",
+        `click('nav [href="#quotes"]'); type("chain", "${quotes}")`,
+      );
+      assert.match(text, /line 2/i);
+    });
+
+    assert.deepEqual(page.errors, []);
+  },
+);
+
+/** Helpers for the scripts that `act` runs inside the page. */
+const HELPERS = `
+  const click = (selector) => document.querySelector(selector).click();
+  const type = (id, value) => {
+    const input = document.getElementById(id);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const ready = (view) =>
+    document.querySelector("main:not([hidden], [aria-busy])") &&
+    document.querySelector("nav [aria-current]")?.hash === "#" + view;
+`;
+
+/** Serves this folder and opens it in Chrome, which is driven through its debugging pipe. */
+async function openPage(t) {
+  const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
+  const server = createServer(async (request, response) => {
+    const name = request.url === "/" ? "index.html" : request.url.slice(1);
+    const body = await file(name).catch(() => null);
+    const type = types[extname(name)] ?? "application/octet-stream";
+    response.writeHead(body ? 200 : 404, { "Content-Type": type }).end(body);
+  });
+  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+
+  const profile = await mkdtemp(join(tmpdir(), "options-lab-"));
+  const flags = ["--headless=new", "--no-sandbox", "--disable-gpu", "--lang=en-US"];
+  const browser = spawn(
+    chrome,
+    [...flags, "--remote-debugging-pipe", `--user-data-dir=${profile}`],
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
+  );
+  const closed = new Promise((done) => browser.on("close", done));
+  t.after(async () => {
+    browser.kill();
+    await closed;
+    server.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  // Messages in both directions are JSON, each ended by a zero byte.
+  const [, , , input, output] = browser.stdio;
+  const waiting = new Map();
+  const errors = [];
+  let unread = "";
+  output.setEncoding("utf8").on("data", (data) => {
+    const messages = (unread + data).split("\0");
+    unread = messages.pop();
+    for (const { id, method, params, result, error } of messages.map(JSON.parse)) {
+      if (method === "Runtime.exceptionThrown") {
+        errors.push(params.exceptionDetails.exception?.description);
+      }
+      waiting.get(id)?.(error ? Promise.reject(new Error(error.message)) : result);
+      waiting.delete(id);
+    }
+  });
+  let [count, sessionId] = [0, undefined];
+  const send = (method, params) =>
+    new Promise((answer) => {
+      waiting.set(++count, answer);
+      input.write(`${JSON.stringify({ id: count, method, params, sessionId })}\0`);
+    });
+
+  const open = () =>
+    send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
+  await send("Runtime.enable");
+  await open();
+
+  /** Runs a script in the page, and returns what `view` shows once it has settled. */
+  async function act(view, script) {
+    const { result, exceptionDetails } = await send("Runtime.evaluate", {
+      expression: `(async () => {
+        ${HELPERS}
+        const wait = () => new Promise((next) => setTimeout(next, 10));
+        while (!ready(document.querySelector("nav [aria-current]")?.hash.slice(1))) await wait();
+        ${script};
+        while (!ready("${view}")) await wait();
+        return {
+          headline: document.querySelector("h1").textContent,
+          text: document.body.innerText,
+          html: document.body.outerHTML,
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description);
+    return result.value;
+  }
+  return { act, errors, open };
+}
