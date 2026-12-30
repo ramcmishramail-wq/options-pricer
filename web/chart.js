@@ -12,7 +12,7 @@
 //   lines     { points: [[x, y], ...], color, width }
 //   rules     { x or y, label }: dashed reference lines
 //   notes     { x, y, text }: labels placed in the chart
-//   dots      { x, y, color, label, side }
+//   dots      { x, y, color, label, side, ring }: a ring fits around a dot
 
 export function element(name, attributes = {}, ...children) {
   const node = document.createElement(name);
@@ -203,17 +203,11 @@ function render(figure) {
   for (const { x: at, y: level, text } of spec.notes ?? []) {
     label(sx(at), sy(level) + 4, text, { class: "strong" });
   }
-  for (const { x: at, y: level, color, label: text, side } of spec.dots ?? []) {
-    out.push(
-      shape("circle", {
-        cx: sx(at),
-        cy: sy(level),
-        r: 5.5,
-        fill: color,
-        stroke: "var(--page)",
-        "stroke-width": 2,
-      }),
-    );
+  for (const { x: at, y: level, color, label: text, side, ring } of spec.dots ?? []) {
+    const look = ring
+      ? { r: 7, fill: "none", stroke: color, "stroke-width": 1.5 }
+      : { r: 5.5, fill: color, stroke: "var(--page)", "stroke-width": 2 };
+    out.push(shape("circle", { cx: sx(at), cy: sy(level), ...look }));
     if (!text) continue;
     const reach = textWidth(text, "600 13px Inter, system-ui, sans-serif") + 12;
     const fits = side === "left" ? sx(at) - reach > left : sx(at) + reach < width;

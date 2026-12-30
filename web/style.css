@@ -194,6 +194,21 @@ figcaption {
   vertical-align: -1px;
   background: var(--key);
 }
+.legend i.dot {
+  width: 9px;
+  height: 9px;
+  border: 0;
+  border-radius: 50%;
+  vertical-align: 0;
+  background: var(--ink);
+}
+.legend i.ring {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--ink);
+  vertical-align: -3px;
+  background: none;
+}
 svg {
   display: block;
   width: 100%;
@@ -271,14 +286,23 @@ th {
   font-weight: 500;
   color: var(--ink);
 }
-#holdings {
+:is(#holdings, #rates) th:first-child {
+  text-align: left;
+}
+#holdings,
+#rates {
   font-size: 14px;
 }
-#holdings :is(th, td) {
+#holdings :is(th, td),
+#rates :is(th, td) {
   padding-right: 14px;
 }
-#holdings th:first-child {
-  text-align: left;
+#rates :is(th, td):last-child {
+  padding-right: 0;
+}
+#rates [scope="col"] {
+  white-space: normal;
+  vertical-align: bottom;
 }
 #holdings tr:last-child > * {
   border-top-color: var(--ink);
@@ -364,6 +388,9 @@ figure:has(.heat) {
     width: 4.2em;
     padding-right: 6px;
   }
+}
+.legend + .panels {
+  margin-top: 12px;
 }
 .panels {
   display: grid;
@@ -702,6 +729,9 @@ footer p {
   .bars i {
     grid-row: 2;
     grid-column: 1 / -1;
+  }
+  #rates :is(th, td):nth-child(2) {
+    display: none;
   }
 }
 .broken .picture,

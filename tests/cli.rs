@@ -86,9 +86,52 @@ fn sample_surface_has_no_arbitrage() {
 
 #[test]
 fn sample_chain_is_fitted() {
-    let out = ok("smile --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%");
+    let out = ok("smile --file data/sample_chain.csv --spot 100");
     assert!(out.contains("Heston fit"), "{out}");
     assert!(!out.contains("skipped"), "{out}");
+}
+
+#[test]
+fn rates_are_read_from_the_quotes() {
+    let file = "--file data/sample_chain.csv --spot 100";
+    let out = ok(&format!("parity {file}"));
+    assert!(out.contains("all                          4.00%     1.00%"));
+    assert!(!out.contains("out of line"), "{out}");
+    // The surface is as good as the same whether the rates are given or found.
+    let note = "Rate 4.00% and dividend yield 1.00%, read from the calls and puts\n\n";
+    let found = ok(&format!("surface {file}"));
+    let given = ok(&format!("surface {file} --rate 4% --dividend 1%"));
+    assert!(found.starts_with(note), "{found}");
+    assert!(found.contains("20.84% / 21.19%") && given.contains("20.84% / 21.19%"));
+
+    // An old price, and a list without pairs.
+    let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
+    let write = |name: &str, text: String| {
+        let path = std::env::temp_dir().join(format!("optpricer-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let old = write(
+        "old.csv",
+        sample.replace("put,95,0.5,3.38", "put,95,0.5,3.98"),
+    );
+    let calls: Vec<&str> = sample.lines().filter(|l| !l.starts_with("put")).collect();
+    let calls = write("calls.csv", calls.join("\n"));
+    let out = ok(&format!("parity --file {old} --spot 100"));
+    let warning = "The call and put at 95 for expiry 0.500 are 0.59 out of line";
+    assert!(out.contains(warning), "{out}");
+    fails(
+        &format!("parity --file {calls} --spot 100"),
+        "at least 2 for one expiry",
+    );
+    let out = ok(&format!("surface --file {calls} --spot 100"));
+    assert!(
+        out.starts_with("Rate and dividend yield taken as 0"),
+        "{out}"
+    );
+    for path in [old, calls] {
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]

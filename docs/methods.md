@@ -119,6 +119,22 @@ Black-Scholes prices rise with volatility, so each price inside the no-arbitrage
 - Put-call parity turns every quote into the out-of-the-money option with the same strike, which removes the intrinsic value.
 - Newton's method is applied to the *logarithm* of the price. Prices in the wings vary over many orders of magnitude, but their logarithms are well behaved. If a step leaves the known bracket, bisection takes over.
 
+## Interest and dividends from option prices
+
+Holding a call and owing a put with the same strike and expiry ends with a share bought for $K$, whatever happens in between. So for European options the difference between the two prices depends on the forward price and the interest rate, but not on volatility (put-call parity):
+
+```math
+C - P = e^{-rT}(F - K) .
+```
+
+Over the strikes of one expiry this is a straight line. Its slope gives $r$, it crosses zero at $F$, and $F$ gives $q$. Options on the shares of Indian companies [are European](https://www.nseindia.com/static/products-services/equity-derivatives-individual-securities), and so are most options on indices. Those on US shares are American, and for them the rule gives only a range.
+
+**Wrong prices.** Real lists contain prices that are hours old, and one of them can tilt a least-squares line. So the library starts with the middle one of the slopes between every two strikes (Theil and Sen), which up to a quarter or so of wrong prices cannot move far. It takes seven in ten distances from that line as ordinary. A pair four times as far off as the largest of these is reported and left out, unless rounding to the price step could explain it. The final line is a least-squares fit to the rest.
+
+**How sure the answer is.** The forward price is as certain as a single price, or more so. The interest rate is not, because it is the slope of the line divided by the time to expiry. Take a share at 100, nine strikes from 80 to 120, and prices that are off by 0.03. The rate is then uncertain by 0.1 points at one year, but by 1.3 points at one month. The rate for all expiries together is an average that takes this into account.
+
+The dividend yield also absorbs any mistake in the spot, such as a closing price from a different minute. Implied volatilities do not suffer from this, because they depend on the forward price.
+
 ## Heston
 
 The variance $v$ is random and pulled back to a long-run level:

@@ -31,7 +31,7 @@
     </nav>
     <div class="result">
       <h1 id="headline" aria-live="polite">Loading the pricing engine</h1>
-      <p id="summary">It is about 330 KB and runs in your browser.</p>
+      <p id="summary">It is about 350 KB and runs in your browser.</p>
     </div>
   </div>
 </header>
@@ -55,7 +55,14 @@
     <figure id="chart-smile" data-view="smile">
       <figcaption>Volatility implied by the model’s prices</figcaption>
     </figure>
-    <div id="chart-quotes" class="panels" data-view="quotes"></div>
+    <div data-view="quotes">
+      <ul class="legend">
+        <li><i class="dot"></i>Call</li>
+        <li><i class="dot ring"></i>Put</li>
+        <li><i style="--key: var(--gain)"></i>Fitted curve</li>
+      </ul>
+      <div id="chart-quotes" class="panels"></div>
+    </div>
     <ol id="chart-methods" class="methods" data-view="methods"></ol>
   </div>
 
@@ -96,8 +103,9 @@
     <section data-view="quotes">
       <label for="chain">Quotes, one per line</label>
       <textarea id="chain" rows="12" spellcheck="false" aria-describedby="chain-help"></textarea>
-      <p class="help" id="chain-help">Type, strike, expiry in years, price. Paste from a spreadsheet or a CSV file. The first line names the columns. Each expiry needs five strikes. The quotes shown are made up.</p>
+      <p class="help" id="chain-help">Type, strike, expiry in years (or 30d for 30 days), price. Paste from a spreadsheet or a CSV file. The first line names the columns. Each expiry needs five strikes. The quotes shown are made up.</p>
       <div class="fields" id="quotes-fields"></div>
+      <button type="button" id="use-rates">Read both rates from the quotes</button>
       <button type="button" id="sample-chain">Restore the sample</button>
     </section>
     <button type="button" id="reset" data-view="option strategy hedging methods smile">Reset every input</button>
@@ -170,6 +178,13 @@
         <ul id="quote-checks"></ul>
       </section>
     </div>
+    <section data-view="quotes">
+      <h2>The interest and dividends behind the prices</h2>
+      <p>A call and a put with the same strike differ in price by an amount that depends on interest and dividends, but not on volatility. So quotes for both give the two rates away. This works for European options, which can only be exercised at expiry.</p>
+      <p id="rates-text" class="answer"></p>
+      <div class="scroll"><table id="rates"></table></div>
+      <p class="note" id="rates-note">The forward price is what you would agree today to pay for a share at expiry. It is much more certain than the two rates.</p>
+    </section>
 
     <section data-view="methods">
       <p class="note" id="methods-note"></p>

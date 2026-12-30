@@ -17,6 +17,7 @@
 //! | [`surface`] | SVI volatility surface, arbitrage checks, local volatility |
 //! | [`hedging`] | profit and loss of a delta hedge run in discrete steps |
 //! | [`chain`] | quotes from CSV to a volatility smile |
+//! | [`parity`] | interest rate, dividends and forward prices behind the quotes |
 //! | [`portfolio`] | risk of a whole book, and where its profit came from |
 
 #![forbid(unsafe_code)]
@@ -34,6 +35,7 @@ pub mod implied_vol;
 pub mod math;
 pub mod monte_carlo;
 mod optimize;
+pub mod parity;
 pub mod portfolio;
 pub mod rng;
 pub mod strategy;

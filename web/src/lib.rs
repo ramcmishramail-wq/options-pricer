@@ -9,6 +9,7 @@
 use options_pricer::american::{self, American};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
+use options_pricer::parity::Parity;
 use options_pricer::portfolio::{self, Book, Change, Holding};
 use options_pricer::strategy::Strategy;
 use options_pricer::surface::{Arbitrage, Surface};
@@ -637,6 +638,41 @@ pub extern "C" fn read_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
                 let vol = vol.as_ref().map_or(f64::NAN, |v| v.vol);
                 [put, q.option.strike, q.option.expiry, q.price, vol]
             })
+            .collect())
+    })
+}
+
+/// Rates and forward prices behind the calls and puts of the same chain. Each
+/// row holds an expiry, the number of strikes quoted both ways, the forward
+/// price, the interest rate, the dividend yield and the standard error of the
+/// rate, which is not a number (NaN) if unknown. The first row, with expiry 0
+/// and no forward price, is for all expiries together.
+#[no_mangle]
+pub extern "C" fn chain_parity(spot: f64) -> i32 {
+    reply(|| {
+        let found = Parity::fit(spot, &read_input()?)?;
+        let count: usize = found.expiries.iter().map(|f| f.pairs.len()).sum();
+        let mut out = vec![0.0, count as f64, f64::NAN];
+        out.extend([found.rate, found.dividend, found.error.unwrap_or(f64::NAN)]);
+        for f in &found.expiries {
+            out.extend([f.expiry, f.pairs.len() as f64, f.price]);
+            out.extend([f.rate, f.dividend, f.error.unwrap_or(f64::NAN)]);
+        }
+        Ok(out)
+    })
+}
+
+/// Strike, expiry and gap of each pair that is out of line with the others.
+#[no_mangle]
+pub extern "C" fn chain_suspects(spot: f64) -> i32 {
+    reply(|| {
+        let found = Parity::fit(spot, &read_input()?)?;
+        Ok(found
+            .expiries
+            .iter()
+            .flat_map(|f| f.pairs.iter().map(move |p| (f.expiry, p)))
+            .filter(|(_, p)| p.suspect)
+            .flat_map(|(expiry, p)| [p.strike, expiry, p.gap])
             .collect())
     })
 }

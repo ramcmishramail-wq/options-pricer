@@ -223,8 +223,8 @@ const FIELDS = {
   bookDividend: { ...percentage, label: "Dividend yield" },
   bookDays: { label: "Days ahead", low: 1, high: 365, slide: [1, 60, 1] },
   chainSpot: { ...price, slide: null, label: "Share price" },
-  chainRate: { ...percentage, label: "Interest rate" },
-  chainDividend: { ...percentage, label: "Dividend yield" },
+  chainRate: { ...percentage, low: -50, label: "Interest rate" },
+  chainDividend: { ...percentage, low: -50, label: "Dividend yield" },
   gapStrike: { ...price, slide: null, label: "Strike" },
   gapDays: { label: "Days left", low: 1, high: 3650 },
 };
@@ -1123,18 +1123,35 @@ function showQuotes() {
     problem = refusal(error);
   }
 
+  const parity = readRates(spot);
   const good = quotes.filter((q) => Number.isFinite(q.vol));
   const bad = quotes.filter((q) => !Number.isFinite(q.vol));
   const expiries = [...new Set(quotes.map((q) => q.years))].sort((a, b) => a - b);
   const off = Math.max(...good.map((q) => Math.abs(q.vol - q.fitted)));
+  // Volatility points between a call and its put, for the pair in the middle.
+  const twin = (q) =>
+    good.find((p) => p.put && p.strike === q.strike && p.years === q.years);
+  const apart = good
+    .filter((q) => !q.put && twin(q))
+    .map((q) => 100 * Math.abs(q.vol - twin(q).vol))
+    .sort((a, b) => a - b);
+  const typical = apart[Math.floor(apart.length / 2)] ?? 0;
+  let summary = "The volatility behind each price, and a smooth curve for each expiry.";
+  if (typical > 0.5 && !parity.entered) {
+    summary = `Calls and puts disagree by about ${decimals(typical, 1)} points of volatility.`;
+    if (parity.inputs) {
+      summary += ` They agree best with an interest rate of ${parity.rate} and a dividend yield of ${parity.dividend}.`;
+    }
+  } else if (apart.length) {
+    summary += " Where a call and a put agree, the dot sits inside the ring.";
+  }
   headline(
     problem
       ? `${plural(quotes.length, "quote")} read, but no curve fits yet`
       : `The curves fit ${plural(good.length, "quote")} to within ${decimals(100 * off, 2)} points`,
-    problem
-      ? sentence(problem)
-      : `Volatility behind each price (dots) and a smooth curve through it, for ${plural(expiries.length, "expiry").replace("expirys", "expiries")}.`,
+    problem ? sentence(problem) : summary,
   );
+  showRates(parity);
 
   const strikes = quotes.map((q) => q.strike);
   const reach = Math.max(...strikes) - Math.min(...strikes) || 0.1 * strikes[0];
@@ -1156,18 +1173,29 @@ function showQuotes() {
   expiries.forEach((years, i) => {
     const figure = place.children[i];
     figure.querySelector("figcaption").textContent = duration(years);
-    const here = good
-      .filter((q) => q.years === years)
-      .sort((a, b) => a.strike - b.strike);
+    const here = good.filter((q) => q.years === years).sort((a, b) => a.put - b.put);
+    const levels = [...new Set(here.map((q) => q.strike))].sort((a, b) => a - b);
+    const at = (strike) => here.filter((q) => q.strike === strike);
     draw(figure, {
       x: { min, max, label: "Strike", format: decimals },
       y: { min: Math.max(0, least - room), max: most + room, format: percentAxis },
       lines: [{ points: curves[i], color: "var(--gain)" }],
-      dots: here.map((q) => ({ x: q.strike, y: q.vol, color: "var(--ink)" })),
-      rows: here.map((q) => [q.strike, q.vol, q.fitted]),
+      dots: here.map(({ strike, vol, put }) => ({
+        x: strike,
+        y: vol,
+        color: "var(--ink)",
+        ring: put,
+      })),
+      rows: levels.map((strike) => [
+        strike,
+        at(strike).find((q) => !q.put)?.vol,
+        at(strike).find((q) => q.put)?.vol,
+        at(strike)[0].fitted,
+      ]),
       columns: [
         { name: "Strike", format: money },
-        { name: "quoted", format: (v) => percent(v, 2), color: "var(--ink)" },
+        { name: "call", format: (v) => percent(v, 2), mark: false },
+        { name: "put", format: (v) => percent(v, 2), mark: false },
         { name: "fitted", format: (v) => percent(v, 2), color: "var(--gain)" },
       ],
     });
@@ -1183,6 +1211,14 @@ function showQuotes() {
     checks.push(`The same goes for ${plural(bad.length - 4, "other quote")}.`);
   if (!bad.length)
     checks.push("Every price is within the limits a real price must respect.");
+  const { odd } = parity;
+  for (const [strike, years, gap] of odd.slice(0, 4)) {
+    checks.push(
+      `The call or the put at ${money(strike)} in ${duration(years)} looks wrong. Together they are ${money(Math.abs(gap))} out of line with the other strikes.`,
+    );
+  }
+  if (odd.length > 4)
+    checks.push(`The same goes for ${plural(odd.length - 4, "other pair")}.`);
   for (const [strike, near, far] of gaps) {
     checks.push(
       far
@@ -1215,6 +1251,81 @@ function showQuotes() {
   $("gap-text").textContent =
     `At ${percent(vol)} volatility, the call is worth ${money(call)} and the put ${money(put)}.` +
     (known ? "" : " This lies outside the quotes, so treat it as a guess.");
+}
+
+/** The rates that calls and puts agree on, and the pairs that are out of line. */
+function readRates(spot) {
+  let found, odd;
+  try {
+    found = rows(pricer.chain_parity(spot), 6);
+    odd = rows(pricer.chain_suspects(spot), 3);
+  } catch (error) {
+    return { problem: refusal(error), odd: [] };
+  }
+  const [[, , , ...all], ...expiries] = found;
+  const inputs = ["chainRate", "chainDividend"];
+  const best = all.slice(0, 2).map((v) => Number((100 * v).toFixed(2)) + 0);
+  const [rate, dividend] = best.map((v) => percent(v / 100, 2));
+  const possible = inputs.every(
+    (key, i) => best[i] >= FIELDS[key].low && best[i] <= FIELDS[key].high,
+  );
+  return {
+    rate,
+    dividend,
+    error: all[2],
+    expiries,
+    odd,
+    // Whether these are the rates in the inputs, and what to change them to.
+    entered: inputs.every((key, i) => percent(read(key) / 100, 2) === [rate, dividend][i]),
+    inputs: possible && Object.fromEntries(inputs.map((key, i) => [key, best[i]])),
+  };
+}
+
+function showRates({ problem, rate, dividend, error, expiries, entered, inputs }) {
+  const [text, button, table] = [$("rates-text"), $("use-rates"), $("rates")];
+  button.hidden = !inputs;
+  button.value = JSON.stringify(inputs);
+  table.hidden = $("rates-note").hidden = Boolean(problem);
+  if (problem) {
+    text.textContent = `These quotes cannot tell. ${sentence(problem)}`;
+    return;
+  }
+  text.textContent =
+    `These quotes fit best with an interest rate of ${rate} and a dividend yield of ${dividend}` +
+    (Number.isFinite(error) ? `, give or take ${decimals(100 * error, 2)} points.` : ".") +
+    (entered
+      ? " Those are the rates entered."
+      : ` The rates entered are ${percent(read("chainRate") / 100, 2)} and ${percent(read("chainDividend") / 100, 2)}.`);
+
+  const names = [
+    "Expiry",
+    "Pairs",
+    "Forward price",
+    "Interest rate",
+    "Dividend yield",
+    "Give or take",
+  ];
+  const cells = (kind, texts) => texts.map((text) => element(...kind, text));
+  table.replaceChildren(
+    element("tr", {}, ...cells(["th", { scope: "col" }], names)),
+    ...expiries.map(([years, pairs, forward, rate, dividend, error]) =>
+      element(
+        "tr",
+        {},
+        element("th", { scope: "row" }, duration(years)),
+        ...cells(
+          ["td", {}],
+          [
+            String(pairs),
+            money(forward),
+            percent(rate, 2),
+            percent(dividend, 2),
+            Number.isFinite(error) ? percent(error, 2) : "unknown",
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 async function showMethods(run) {
@@ -1483,6 +1594,7 @@ async function start() {
     });
   }
   onClick("reset", () => Object.assign(state, DEFAULTS));
+  onClick("use-rates", () => Object.assign(state, JSON.parse($("use-rates").value)));
   onClick("use-implied", () => {
     state.vol = Number($("use-implied").value);
   });

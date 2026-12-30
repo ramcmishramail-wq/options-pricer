@@ -24,7 +24,7 @@ export async function loadPricer(bytes) {
       .filter(([, f]) => typeof f === "function")
       .map(([name, f]) => [name, call(f)]),
   );
-  // Text for read_chain and fit_chain.
+  // Text for the functions that read quotes or positions.
   pricer.write_text = (text) => {
     const encoded = new TextEncoder().encode(text);
     const start = input_ptr(encoded.length);

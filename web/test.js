@@ -129,14 +129,30 @@ test("trees converge", () => {
 test("the sample quotes give a clean surface", async () => {
   pricer.write_text(await file("sample_chain.csv").then(String));
   const quotes = pricer.read_chain(100, 0.04, 0.01);
-  assert.equal(quotes.length, 5 * 33);
+  assert.equal(quotes.length, 5 * 66);
   assert.ok(quotes.every(Number.isFinite));
   const slices = pricer.fit_chain(100, 0.04, 0.01);
   assert.deepEqual([slices[0], slices[2], slices[4]], [0.25, 0.5, 1]);
-  for (const i of [1, 3, 5]) assert.ok(slices[i] < 1e-3);
+  for (const i of [1, 3, 5]) assert.ok(slices[i] < 2e-3);
   assert.deepEqual(pricer.surface_arbitrage(), []);
   const [strike, vol] = pricer.surface_curve(0.25, 100, 100, 1);
-  close(vol, quotes[5 * 5 + 4], 2e-3, `volatility at ${strike}`);
+  close(vol, quotes[10 * 5 + 4], 2e-3, `volatility at ${strike}`);
+});
+
+test("calls and puts give the rates away", async () => {
+  const sample = String(await file("sample_chain.csv"));
+  pricer.write_text(sample);
+  const [first, pairs, , rate, dividend, error, ...expiries] = pricer.chain_parity(100);
+  assert.deepEqual([first, pairs, expiries.length], [0, 33, 3 * 6]);
+  close(rate, 0.04, 2 * error, "rate");
+  close(dividend, 0.01, 2 * error, "dividend yield");
+  assert.ok(error < 2e-4);
+  assert.deepEqual(pricer.chain_suspects(100), []);
+
+  pricer.write_text(sample.replace("call,105,0.25,2.13", "call,105,0.25,2.63"));
+  const [strike, years, gap, ...rest] = pricer.chain_suspects(100);
+  assert.deepEqual([strike, years, rest], [105, 0.25, []]);
+  close(gap, 0.5, 0.02, "gap");
 });
 
 test("a book is priced, stressed and explained", async () => {
@@ -177,6 +193,7 @@ test("refused inputs explain themselves", () => {
   pricer.write_text("type,strike,expiry,price\ncall,ten,1,2");
   refuses(() => pricer.read_chain(100, 0, 0), /line 2: strike `ten`/);
   refuses(() => pricer.fit_chain(100, 0, 0), /line 2/);
+  refuses(() => pricer.chain_parity(100), /line 2/);
   refuses(() => pricer.surface_arbitrage(), /no volatility surface/);
   refuses(() => pricer.read_book(100, 0, 0), /the header must be type,style/);
   refuses(() => pricer.book_risk(1, 0.01), /no book/);
@@ -188,7 +205,7 @@ const VIEWS = {
   strategy: /This iron condor makes money between 90\.72 and 109\.28/,
   hedging: /Hedged daily, 9 results in 10 fall between .1\.\d\d and 0\.\d\d/,
   smile: /Low strikes carry 25% volatility, high strikes 14%/,
-  quotes: /The curves fit 33 quotes to within 0\.11 points/,
+  quotes: /The curves fit 66 quotes to within 0\.35 points/,
   methods: /Five methods agree to within 0\.00\d/,
 };
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(
@@ -228,6 +245,14 @@ test(
       const before = await page.act("option", "");
       await page.open();
       assert.equal((await page.act("option", "")).headline, before.headline);
+    });
+
+    await t.test("the rates can be read from the quotes", async () => {
+      const before = await page.act("quotes", `click('nav [href="#quotes"]')`);
+      const wrong = await page.act("quotes", `type("chainRate", 1)`);
+      assert.match(wrong.text, /disagree by about 7\.\d points.+ rate of 4\.00%/);
+      const { headline } = await page.act("quotes", `click("#use-rates")`);
+      assert.equal(headline, before.headline);
     });
 
     await t.test("quotes that cannot be read say where the problem is", async () => {

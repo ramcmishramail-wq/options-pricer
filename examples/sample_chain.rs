@@ -23,13 +23,13 @@ fn main() -> options_pricer::Result<()> {
     for expiry in [0.25, 0.5, 1.0] {
         for strike in (75..=125).step_by(5) {
             let strike = strike as f64;
-            let (name, option) = if strike < 100.0 {
-                ("put", Vanilla::put(strike, expiry))
-            } else {
-                ("call", Vanilla::call(strike, expiry))
-            };
-            let price = (heston::price(&market, &params, &option)? * 100.0).round() / 100.0;
-            println!("{name},{strike},{expiry},{price:.2}");
+            for (name, option) in [
+                ("call", Vanilla::call(strike, expiry)),
+                ("put", Vanilla::put(strike, expiry)),
+            ] {
+                let price = (heston::price(&market, &params, &option)? * 100.0).round() / 100.0;
+                println!("{name},{strike},{expiry},{price:.2}");
+            }
         }
     }
     Ok(())

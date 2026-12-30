@@ -21,6 +21,7 @@ It also has:
 - **Implied volatility:** for European and American options. Quotes that no volatility can explain are refused with the allowed range.
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
 - **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility.
+- **Interest and dividends from quotes:** the rates and forward prices that calls and puts agree on. Prices that are out of line with the rest are pointed out.
 - **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
 - **Hedging simulator:** the profit and loss of a delta hedge that is adjusted only now and then, with trading costs and a volatility you did not expect.
 
@@ -58,8 +59,8 @@ optpricer barrier --barrier down-out --level 90 --spot 100 --strike 100 --vol 25
 optpricer strategy --name iron-condor --strikes 80,90,110,120 --spot 100 --vol 25% --expiry 0.25
 optpricer price --style american --cash-dividends 0.45:2,0.95:2 --spot 100 --strike 95 --vol 25% --expiry 1
 optpricer hedge --rebalances 63 --cost 0.1% --spot 100 --strike 100 --vol 20% --expiry 0.25
-optpricer smile --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%
-optpricer surface --file data/sample_chain.csv --spot 100 --rate 4% --dividend 1%
+optpricer smile --file data/sample_chain.csv --spot 100
+optpricer surface --file data/sample_chain.csv --spot 100
 ```
 
 `optpricer help` lists everything.
@@ -177,6 +178,19 @@ Black-Scholes assumes one volatility for every strike. Real quotes disagree, and
 
 The quotes in [`data/sample_chain.csv`](data/sample_chain.csv) are made up. They were generated from a Heston model and rounded to the cent, so a good fit here shows that the calibration works, not that the model fits a real market.
 
+The interest rate and dividend yield need not be known. A call and a put with the same strike differ in price by an amount that depends on both, but not on volatility, so the quotes themselves give them away:
+
+```console
+$ optpricer parity --file data/sample_chain.csv --spot 100
+expiry  pairs     forward     rate  dividend    error
+ 0.250     11    100.7529    3.99%     0.99%    0.04%
+ 0.500     11    101.5101    4.03%     1.03%    0.02%
+ 1.000     11    103.0467    4.00%     1.00%    0.01%
+all                          4.00%     1.00%    0.01%
+```
+
+This works for European options. `smile` and `surface` do it on their own unless you give the rates.
+
 ## Hedging in practice
 
 Black-Scholes assumes the seller of an option adjusts the hedge at every instant and for free. `optpricer hedge` shows what happens otherwise. Hedging four times as often halves the spread of outcomes, but trading costs grow with every adjustment.
@@ -237,6 +251,8 @@ This is a learning and research project, not investment advice.
 - McDonald and Schroder (1998), *A parity result for American options*
 - Reiner and Rubinstein (1991), *Breaking down the barriers*
 - Rockafellar and Uryasev (2000), *Optimization of conditional value-at-risk*
+- Sen (1968), *Estimates of the regression coefficient based on Kendall's tau*
+- Stoll (1969), *The relationship between put and call option prices*
 
 ## License
 

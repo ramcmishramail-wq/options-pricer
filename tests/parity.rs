@@ -1,0 +1,148 @@
+//! Rates and forward prices read from calls and puts.
+
+use options_pricer::chain::Quote;
+use options_pricer::parity::Parity;
+use options_pricer::rng::Rng;
+use options_pricer::{black_scholes, Market, PricingError, Vanilla};
+
+/// A call and a put at each strike, with a volatility smile.
+fn chain(spot: f64, rate: f64, dividend: f64, expiry: f64, strikes: &[f64]) -> Vec<Quote> {
+    let mut quotes = Vec::new();
+    for &strike in strikes {
+        let vol = 0.2 + 0.3 * (strike / spot).ln().powi(2) - 0.1 * (strike / spot).ln();
+        let m = Market::new(spot, rate, dividend, vol);
+        for option in [Vanilla::call(strike, expiry), Vanilla::put(strike, expiry)] {
+            let price = black_scholes::price(&m, &option).unwrap();
+            quotes.push(Quote { option, price });
+        }
+    }
+    quotes
+}
+
+const STRIKES: [f64; 9] = [80.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0];
+
+#[test]
+fn every_expiry_has_its_own_rates() {
+    let truth = [(0.1, 0.05, 0.0), (0.5, 0.04, 0.03), (2.0, 0.035, 0.01)];
+    let mut quotes = Vec::new();
+    for (expiry, rate, dividend) in truth {
+        quotes.extend(chain(100.0, rate, dividend, expiry, &STRIKES));
+    }
+    // The order makes no difference.
+    quotes.reverse();
+    let found = Parity::fit(100.0, &quotes).unwrap();
+    assert_eq!(found.expiries.len(), 3);
+    for (f, (expiry, rate, dividend)) in found.expiries.iter().zip(truth) {
+        assert_eq!((f.expiry, f.pairs.len()), (expiry, 9));
+        assert!((f.rate - rate).abs() < 1e-11, "{f:?}");
+        assert!((f.dividend - dividend).abs() < 1e-11, "{f:?}");
+        let forward = Market::new(100.0, rate, dividend, 0.0).forward(expiry);
+        assert!((f.price - forward).abs() < 1e-10, "{f:?}");
+        assert!(f.error.unwrap() < 1e-11);
+        assert!(f.pairs.iter().all(|p| !p.suspect && p.gap.abs() < 1e-11));
+    }
+    // A long expiry says much more about a yearly rate than a short one.
+    assert!((found.rate - 0.035).abs() < 5e-4, "{}", found.rate);
+    assert!((found.dividend - 0.01).abs() < 2e-3, "{}", found.dividend);
+}
+
+#[test]
+fn a_wrong_price_is_found_and_left_out() {
+    let good = chain(100.0, 0.04, 0.01, 0.25, &STRIKES);
+    for i in 0..good.len() {
+        for change in [-0.5, 0.5, 4.0] {
+            let mut quotes = good.clone();
+            quotes[i].price += change;
+            if quotes[i].price < 0.0 {
+                continue;
+            }
+            let found = Parity::fit(100.0, &quotes).unwrap();
+            for p in &found.expiries[0].pairs {
+                let wrong = p.strike == quotes[i].option.strike;
+                assert_eq!(p.suspect, wrong, "{change} at {}", p.strike);
+                // Every second quote is a put, which counts the other way.
+                let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let gap = if wrong { sign * change } else { 0.0 };
+                assert!((p.gap - gap).abs() < 1e-10, "{p:?}");
+            }
+            assert!((found.rate - 0.04).abs() < 1e-10);
+            assert!((found.dividend - 0.01).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn the_error_says_how_far_to_trust_the_rate() {
+    let good = chain(100.0, 0.04, 0.01, 0.25, &STRIKES);
+    let mut rng = Rng::new(7);
+    let trials = 2_000;
+    let (mut within, mut flagged, mut forward) = (0, 0, 0.0_f64);
+    for _ in 0..trials {
+        let mut quotes = good.clone();
+        for q in &mut quotes {
+            // Noise of a few ticks, then rounded to the tick.
+            q.price = (20.0 * (q.price + 0.03 * rng.normal())).round() / 20.0;
+        }
+        let found = &Parity::fit(100.0, &quotes).unwrap().expiries[0];
+        within += u32::from((found.rate - 0.04).abs() < 2.0 * found.error.unwrap());
+        flagged += found.pairs.iter().filter(|p| p.suspect).count();
+        forward += (found.price - 100.0 * (0.03_f64 * 0.25).exp()).powi(2);
+    }
+    // With nine pairs, 91% of the answers should lie within two standard errors.
+    let within = f64::from(within) / f64::from(trials);
+    assert!((0.88..0.94).contains(&within), "{within}");
+    // Ordinary noise is seldom taken for a wrong price.
+    let flagged = flagged as f64 / f64::from(9 * trials);
+    assert!(flagged < 0.01, "{flagged}");
+    // The forward price is known to within a tick although the rate is not.
+    let forward = (forward / f64::from(trials)).sqrt();
+    assert!(forward < 0.02, "{forward}");
+}
+
+#[test]
+fn two_pairs_are_enough_but_say_nothing_about_the_error() {
+    let mut quotes = chain(50.0, 0.07, 0.0, 1.0, &[45.0, 55.0]);
+    // Quotes without a twin do not count, and neither do repeated ones.
+    quotes.extend(chain(50.0, 0.2, 0.1, 1.0, &[55.0]));
+    quotes.push(Quote {
+        option: Vanilla::call(60.0, 1.0),
+        price: 3.0,
+    });
+    quotes.push(Quote {
+        option: Vanilla::put(50.0, 2.0),
+        price: 4.0,
+    });
+    let found = Parity::fit(50.0, &quotes).unwrap();
+    assert_eq!(found.expiries.len(), 1);
+    assert_eq!(found.expiries[0].pairs.len(), 2);
+    assert_eq!(found.expiries[0].error, None);
+    assert!((found.rate - 0.07).abs() < 1e-12);
+    assert!(found.dividend.abs() < 1e-12);
+}
+
+#[test]
+fn useless_quotes_are_refused() {
+    let good = chain(100.0, 0.04, 0.01, 0.25, &STRIKES);
+    let refusal = |spot: f64, quotes: &[Quote]| match Parity::fit(spot, quotes) {
+        Err(PricingError::InvalidInput { name, .. }) => name,
+        other => panic!("{other:?}"),
+    };
+    let calls: Vec<Quote> = good.iter().step_by(2).copied().collect();
+    let pairs = "number of strikes with both a call and a put";
+    assert_eq!(refusal(100.0, &[]), pairs);
+    assert_eq!(refusal(100.0, &calls), pairs);
+    assert_eq!(refusal(100.0, &good[..2]), pairs);
+    assert_eq!(refusal(0.0, &good), "spot");
+
+    let mut broken = good.clone();
+    broken[3].price = f64::NAN;
+    assert_eq!(refusal(100.0, &broken), "price");
+    // Puts and calls mixed up: the call now costs more at higher strikes.
+    let mut swapped = good;
+    for pair in swapped.chunks_mut(2) {
+        let (call, put) = (pair[0].price, pair[1].price);
+        (pair[0].price, pair[1].price) = (put, call);
+    }
+    let discount = "discount factor behind the calls and puts";
+    assert_eq!(refusal(100.0, &swapped), discount);
+}

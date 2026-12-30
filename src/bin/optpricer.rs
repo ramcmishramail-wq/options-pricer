@@ -5,6 +5,7 @@ use options_pricer::asian::{Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::finite_difference::{self, CashDividend, Grid};
 use options_pricer::hedging::{self, HedgePlan};
+use options_pricer::parity::Parity;
 use options_pricer::portfolio::{self, Book, Change, Entry, Holding};
 use options_pricer::strategy::{Instrument, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
@@ -47,10 +48,11 @@ COMMANDS
   explain   Why a book gained or lost between two moments
                                         --file <before> --later-file <after>
                                         --later-spot <spot> [--later-rate <rate>]
-  surface   Volatility surface from a CSV of quotes, with arbitrage checks
-                                        --file <type,strike,expiry,price>
-  smile     Volatilities from a CSV of quotes, with a Heston fit
-                                        --file <type,strike,expiry,price>
+  parity    Interest rate, dividend yield and forward prices behind a CSV of
+            European calls and puts     --file <type,strike,expiry,price>
+  surface   Volatility surface from the same CSV, with arbitrage checks
+  smile     Volatility of each quote in it, with a Heston fit
+            Without --rate and --dividend, these two read both from the quotes
 
 MARKET AND CONTRACT
   --spot 100      Price of the underlying
@@ -571,19 +573,92 @@ fn read_quotes(path: &str) -> CliResult<Vec<chain::Quote>> {
     chain::parse_csv(&read_file(path)?).map_err(|e| format!("{path}: {e}"))
 }
 
-fn cmd_surface(mut a: Args) -> CliResult<String> {
-    let m = a.market()?;
+fn cmd_parity(mut a: Args) -> CliResult<String> {
+    let spot = a.number("spot")?;
+    let path = a.required("file")?;
+    a.finish()?;
+    let found = Parity::fit(spot, &read_quotes(&path)?).map_err(say)?;
+    let mut out = format!(
+        "{:>6}{:>7}{:>12}{:>9}{:>10}{:>9}\n",
+        "expiry", "pairs", "forward", "rate", "dividend", "error"
+    );
+    let percent = |v: f64| format!("{:.2}%", 100.0 * v);
+    let mut odd = String::new();
+    for f in &found.expiries {
+        let _ = writeln!(
+            out,
+            "{:>6.3}{:>7}{:>12.4}{:>9}{:>10}{:>9}",
+            f.expiry,
+            f.pairs.len(),
+            f.price,
+            percent(f.rate),
+            percent(f.dividend),
+            f.error.map_or("?".into(), percent),
+        );
+        for p in f.pairs.iter().filter(|p| p.suspect) {
+            let _ = writeln!(
+                odd,
+                "The call and put at {} for expiry {:.3} are {:.2} out of line, so one price is probably wrong.",
+                p.strike,
+                f.expiry,
+                p.gap.abs()
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{:<25}{:>9}{:>10}{:>9}",
+        "all",
+        percent(found.rate),
+        percent(found.dividend),
+        found.error.map_or("?".into(), percent)
+    );
+    if !odd.is_empty() {
+        out += "\n";
+        out += &odd;
+    }
+    Ok(out)
+}
+
+/// The quotes and their market, and a line that says where the rate and the
+/// dividend yield came from if they were not given.
+fn read_chain(mut a: Args) -> CliResult<(Market, Vec<chain::Quote>, String)> {
+    let given = ["rate", "dividend"]
+        .iter()
+        .any(|&name| a.values.contains_key(name));
+    let mut m = a.market()?;
     let path = a.required("file")?;
     a.finish()?;
     let quotes = read_quotes(&path)?;
+    let mut note = String::new();
+    if !given {
+        note = match Parity::fit(m.spot, &quotes) {
+            Ok(found) => {
+                (m.rate, m.dividend) = (found.rate, found.dividend);
+                format!(
+                    "Rate {:.2}% and dividend yield {:.2}%, read from the calls and puts\n\n",
+                    100.0 * m.rate,
+                    100.0 * m.dividend
+                )
+            }
+            Err(e) => format!("Rate and dividend yield taken as 0: {e}\n\n"),
+        };
+    }
+    Ok((m, quotes, note))
+}
+
+fn cmd_surface(a: Args) -> CliResult<String> {
+    let (m, quotes, note) = read_chain(a)?;
     let vols: Vec<_> = chain::implied_vols(&m, &quotes)
         .into_iter()
         .filter_map(|v| v.ok())
         .collect();
     let surface = Surface::fit(&m, &vols).map_err(say)?;
 
-    let mut out = format!(
-        "{:>7}{:>10}{:>9}{:>9}{:>9}{:>9}{:>12}\n",
+    let mut out = note;
+    let _ = writeln!(
+        out,
+        "{:>7}{:>10}{:>9}{:>9}{:>9}{:>9}{:>12}",
         "expiry", "a", "b", "rho", "m", "s", "vol error"
     );
     for s in surface.slices() {
@@ -638,11 +713,8 @@ fn cmd_surface(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
-fn cmd_smile(mut a: Args) -> CliResult<String> {
-    let m = a.market()?;
-    let path = a.required("file")?;
-    a.finish()?;
-    let quotes = read_quotes(&path)?;
+fn cmd_smile(a: Args) -> CliResult<String> {
+    let (m, quotes, note) = read_chain(a)?;
     let vols = chain::implied_vols(&m, &quotes);
     let good: Vec<_> = vols
         .iter()
@@ -650,8 +722,10 @@ fn cmd_smile(mut a: Args) -> CliResult<String> {
         .collect();
     let fit = heston::calibrate(&m, &good);
 
-    let mut out = format!(
-        "{:<6}{:>9}{:>9}{:>10}{:>10}{:>10}\n",
+    let mut out = note;
+    let _ = writeln!(
+        out,
+        "{:<6}{:>9}{:>9}{:>10}{:>10}{:>10}",
         "type", "strike", "expiry", "price", "vol", "Heston"
     );
     for (q, vol) in quotes.iter().zip(&vols) {
@@ -923,6 +997,7 @@ fn run(raw: &[String]) -> CliResult<String> {
         "hedge" => cmd_hedge,
         "book" => cmd_book,
         "explain" => cmd_explain,
+        "parity" => cmd_parity,
         "surface" => cmd_surface,
         "smile" => cmd_smile,
         other => return Err(format!("unknown command `{other}`; try `optpricer help`")),
