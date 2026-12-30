@@ -133,6 +133,58 @@ impl Parity {
     }
 }
 
+/// The spot that a chain of quotes points to, for when it is not known.
+///
+/// The value today of the forward price is the spot less the dividends that are
+/// paid before the expiry. Over several expiries this points back to the spot.
+/// One expiry cannot tell how much of it is dividends, so they are taken as zero.
+/// That does no harm to volatilities, which depend on the forward price only.
+///
+/// ```
+/// use options_pricer::{black_scholes, chain::Quote, parity, Market, Vanilla};
+/// let market = Market::new(100.0, 0.04, 0.01, 0.2);
+/// let mut quotes = Vec::new();
+/// for (strike, expiry) in [(90.0, 0.5), (110.0, 0.5), (90.0, 1.0), (110.0, 1.0)] {
+///     for option in [Vanilla::call(strike, expiry), Vanilla::put(strike, expiry)] {
+///         let price = black_scholes::price(&market, &option)?;
+///         quotes.push(Quote { option, price, error: 0.0 });
+///     }
+/// }
+/// let one = parity::spot(&quotes[..4])?;
+/// assert!((one - 100.0 * f64::exp(-0.01 * 0.5)).abs() < 1e-9);
+/// let both = parity::spot(&quotes)?;
+/// assert!((both - 100.0).abs() < 0.01);
+/// # Ok::<(), options_pricer::PricingError>(())
+/// ```
+pub fn spot(quotes: &[Quote]) -> Result<f64> {
+    // To weigh the prices it is enough to know the spot roughly.
+    let strikes: Vec<f64> = quotes.iter().map(|q| q.option.strike).collect();
+    let about = if strikes.is_empty() {
+        1.0
+    } else {
+        quantile(strikes, 0.5)
+    };
+    let found = Parity::fit(about, quotes)?;
+
+    // The logarithm of the value today falls with the time to expiry, and the
+    // slope is the dividend yield. How far it can be trusted follows from the
+    // error of the rate. Without any other sign, a yield is seldom beyond 3%.
+    let points = found.expiries.iter().map(|e| {
+        let value = e.price.ln() - e.rate * e.expiry;
+        let error = e.error.map_or(1e-3, |error| (error * e.expiry).max(1e-6));
+        (e.expiry, value, error.powi(-2))
+    });
+    let points: Vec<(f64, f64, f64)> = points.collect();
+    let total: f64 = points.iter().map(|p| p.2).sum();
+    let mean = |value: &dyn Fn(&(f64, f64, f64)) -> f64| {
+        points.iter().map(|p| p.2 * value(p)).sum::<f64>() / total
+    };
+    let (time, value) = (mean(&|p| p.0), mean(&|p| p.1));
+    let spread = mean(&|p| (p.0 - time).powi(2)) + 0.03_f64.powi(-2) / total;
+    let dividend = -mean(&|p| (p.0 - time) * (p.1 - value)) / spread;
+    Ok((value + dividend * time).exp())
+}
+
 impl Forward {
     fn fit(spot: f64, expiry: f64, points: &[Point], tick: f64) -> Result<Self> {
         let suspects = suspects(points, smallest_gap(spot, tick));

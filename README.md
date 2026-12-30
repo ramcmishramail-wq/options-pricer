@@ -60,8 +60,8 @@ optpricer barrier --barrier down-out --level 90 --spot 100 --strike 100 --vol 25
 optpricer strategy --name iron-condor --strikes 80,90,110,120 --spot 100 --vol 25% --expiry 0.25
 optpricer price --style american --cash-dividends 0.45:2,0.95:2 --spot 100 --strike 95 --vol 25% --expiry 1
 optpricer hedge --rebalances 63 --cost 0.1% --spot 100 --strike 100 --vol 20% --expiry 0.25
-optpricer smile --file data/sample_chain.csv --spot 100
-optpricer surface --file data/sample_chain.csv --spot 100
+optpricer smile --file data/sample_chain.csv
+optpricer surface --file data/sample_table.csv --expiry 30d
 ```
 
 `optpricer help` lists everything.
@@ -179,7 +179,7 @@ Black-Scholes assumes one volatility for every strike. Real quotes disagree, and
 
 The quotes in [`data/sample_chain.csv`](data/sample_chain.csv) are made up. They were generated from a Heston model and rounded to the cent, so a good fit here shows that the calibration works, not that the model fits a real market.
 
-The interest rate and dividend yield need not be known. A call and a put with the same strike differ in price by an amount that depends on both, but not on volatility, so the quotes themselves give them away:
+The interest rate and the dividend yield need not be known. A call and a put with the same strike differ in price by an amount that depends on both, but not on volatility, so the quotes themselves give them away:
 
 ```console
 $ optpricer parity --file data/sample_chain.csv --spot 100
@@ -190,16 +190,16 @@ expiry  pairs     forward     rate  dividend    error
 all                          4.00%     1.00%    0.01%
 ```
 
-This works for European options. `smile` and `surface` do it on their own for whichever of the two you leave out.
+This works for European options. `smile` and `surface` do it on their own for whichever of the two you leave out. Even the spot can be read this way.
 
 ## Option tables from an exchange
 
 The same three commands read the table on [NSE's option chain page](https://www.nseindia.com/option-chain) and others with that layout. Download it or copy it into a file, and say how long the options have left:
 
 ```console
-$ optpricer surface --file data/sample_table.csv --spot 24012.35 --expiry 30d
+$ optpricer surface --file data/sample_table.csv --expiry 30d
 Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
-Rate 5.06% and dividend yield -0.26%, give or take 1.08%, read from the calls and puts
+Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
 
  expiry  quotes         a        b      rho        m        s   vol error
   0.082      41   0.00093   0.0060  -0.9008   0.0363   0.0254      0.020%
@@ -209,15 +209,15 @@ The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.24% volatilit
 The call 24900 for expiry 0.082 looks old or wrong: 115.125 means 13.83% volatility, and the curve says 11.61%.
 
 Implied / local volatility
- expiry        22811.73        23412.04        24012.35        24612.66        25212.97
-  0.082 15.56% / 18.59% 14.40% / 16.03% 13.21% / 13.43% 12.06% / 10.98% 11.28% / 10.07%
+ expiry        22816.52        23416.95        24017.39        24617.82        25218.25
+  0.082 15.56% / 18.57% 14.39% / 16.01% 13.20% / 13.41% 12.05% / 10.96% 11.27% / 10.07%
 
 No static arbitrage within 3 standard deviations.
 ```
 
 Real tables are messier than a textbook. Options that nobody bids for have no usable price, buyers and sellers of others are hundreds of points apart, and some prices are hours old. So the price halfway between bid and ask counts for less the further the two are apart. At each strike the curve follows the option that is out of the money, and prices far off the curve through the others are left out. [How this is done](docs/methods.md#volatility-surface), and how much it helps, is in the guide.
 
-The table in [`data/sample_table.csv`](data/sample_table.csv) is made up by [`examples/sample_table.rs`](examples/sample_table.rs). Two of its prices are old on purpose, and the command found both.
+The table in [`data/sample_table.csv`](data/sample_table.csv) is made up by [`examples/sample_table.rs`](examples/sample_table.rs), from an index at 24,012.35 and an interest rate of 6.5%. Two of its prices are old on purpose, and the command found both. The options expire too soon to pin down the rate, but the curve does not depend on it: the forward price is what counts.
 
 ## Hedging in practice
 

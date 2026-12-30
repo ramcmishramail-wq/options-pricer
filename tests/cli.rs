@@ -105,16 +105,25 @@ fn rates_are_read_from_the_quotes() {
     assert!(out.contains("all                          4.00%     1.00%"));
     assert!(!out.contains("out of line"), "{out}");
     // The surface is as good as the same whether the rates are given or found.
+    let read = "Read from the calls and puts: ";
     for (given, note) in [
-        ("", "Rate 4.00% and dividend yield 1.00%, give or take 0.01%, read from the calls and puts\n\n"),
-        ("--rate 4%", "Dividend yield 1.00%, read from the calls and puts\n\n"),
-        ("--dividend 1%", "Rate 4.00%, read from the calls and puts\n\n"),
-        ("--rate 4% --dividend 1%", " expiry  quotes"),
+        (
+            "",
+            "rate 4.00% (give or take 0.01%), dividend yield 1.00%\n\n",
+        ),
+        ("--rate 4%", "dividend yield 1.00%\n\n"),
+        ("--dividend 1%", "rate 4.00% (give or take 0.01%)\n\n"),
+        ("--rate 4% --dividend 1%", ""),
     ] {
         let out = ok(&format!("surface {file} {given}"));
-        assert!(out.starts_with(note), "{out}");
         assert!(out.contains("20.85% / 21.20%"), "{out}");
+        match note {
+            "" => assert!(!out.contains(read), "{out}"),
+            _ => assert!(out.starts_with(&format!("{read}{note}")), "{out}"),
+        }
     }
+    let out = ok("surface --file data/sample_chain.csv");
+    assert!(out.starts_with(&format!("{read}spot 99.99, rate 4.00%")));
 
     // An old price, an impossible one, and a list without pairs.
     let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
@@ -149,11 +158,15 @@ fn rates_are_read_from_the_quotes() {
         &format!("parity --file {calls} --spot 100"),
         "at least 2 for one expiry",
     );
-    let out = ok(&format!("surface --file {calls} --spot 100"));
-    assert!(
-        out.starts_with("Rate and dividend yield taken as 0"),
-        "{out}"
-    );
+    fails(&format!("smile --file {calls}"), "--spot is required here");
+    for (given, note) in [
+        ("", "Rate and dividend yield taken as 0: "),
+        ("--rate 4%", "Dividend yield taken as 0: "),
+        ("--dividend 1%", "Rate taken as 0: "),
+    ] {
+        let out = ok(&format!("surface --file {calls} --spot 100 {given}"));
+        assert!(out.starts_with(note), "{out}");
+    }
     for path in [old, calls] {
         std::fs::remove_file(path).unwrap();
     }
@@ -161,10 +174,11 @@ fn rates_are_read_from_the_quotes() {
 
 #[test]
 fn an_exchange_table_needs_only_its_expiry() {
-    let file = "--file data/sample_table.csv --spot 24012.35";
+    let file = "--file data/sample_table.csv";
     let out = ok(&format!("surface {file} --expiry 30d"));
     for expected in [
         "Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.",
+        "Read from the calls and puts: spot 240",
         "The put 23300 for expiry 0.082 looks old or wrong: 146.45 means",
         "The call 24900 for expiry 0.082 looks old or wrong: 115.125 means",
         "No static arbitrage",
@@ -195,9 +209,7 @@ fn an_exchange_table_needs_only_its_expiry() {
         .map(|l| l.replace(",BID,", ",OLD BID,"))
         .collect();
     let closed = temporary("closed.csv", &closed.join("\n"));
-    let out = ok(&format!(
-        "surface --file {closed} --spot 24012.35 --expiry 30d"
-    ));
+    let out = ok(&format!("surface --file {closed} --expiry 30d"));
     let note = "Prices are the last trades, so some may be old.\n";
     assert!(out.starts_with(note), "{out}");
     std::fs::remove_file(closed).unwrap();

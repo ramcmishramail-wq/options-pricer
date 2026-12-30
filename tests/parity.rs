@@ -1,7 +1,7 @@
 //! Rates and forward prices read from calls and puts.
 
 use options_pricer::chain::Quote;
-use options_pricer::parity::Parity;
+use options_pricer::parity::{self, Parity};
 use options_pricer::rng::Rng;
 use options_pricer::{black_scholes, Market, PricingError, Vanilla};
 
@@ -126,6 +126,36 @@ fn vague_prices_count_little() {
     let careless = error(&quotes);
     assert!(careful < 0.02, "{careful}");
     assert!(careless > 5.0 * careful, "{careless} and {careful}");
+}
+
+#[test]
+fn the_spot_can_be_read_from_the_quotes_too() {
+    // One expiry cannot tell the dividends, so the spot is less by them.
+    let one = chain(250.0, 0.04, 0.03, 0.5, &[230.0, 250.0, 270.0]);
+    let expected = 250.0 * (-0.03_f64 * 0.5).exp();
+    let found = parity::spot(&one).unwrap();
+    assert!((found - expected).abs() < 1e-9, "{found}");
+    assert!(Parity::fit(found, &one).unwrap().dividend.abs() < 1e-9);
+
+    // Several can, with prices rounded to 0.05 and rates that change with time.
+    let mut quotes = Vec::new();
+    for (expiry, rate) in [(0.1, 0.05), (0.3, 0.045), (0.6, 0.04), (1.0, 0.04)] {
+        let strikes = STRIKES.map(|k| 2.5 * k);
+        quotes.extend(chain(250.0, rate, 0.03, expiry, &strikes));
+    }
+    for q in &mut quotes {
+        q.price = (20.0 * q.price).round() / 20.0;
+    }
+    let found = parity::spot(&quotes).unwrap();
+    assert!((found - 250.0).abs() < 0.05, "{found}");
+    // The forward prices do not depend on the spot.
+    let known = Parity::fit(250.0, &quotes).unwrap();
+    let guessed = Parity::fit(found, &quotes).unwrap();
+    for (a, b) in known.expiries.iter().zip(&guessed.expiries) {
+        assert!((a.price - b.price).abs() < 1e-4, "{a:?} {b:?}");
+    }
+    assert!(parity::spot(&[]).is_err());
+    assert!(parity::spot(&one[..2]).is_err());
 }
 
 #[test]
