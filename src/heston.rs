@@ -149,7 +149,17 @@ pub fn smile_vol(m: &Market, params: &HestonParams, o: &Vanilla) -> Result<f64> 
         OptionKind::Put
     };
     let otm = Vanilla { kind, ..*o };
-    implied_vol::european(m, &otm, price(m, params, &otm)?)
+    let value = price(m, params, &otm)?;
+    // The integral is accurate to about 1e-13 of the spot. Below this there are
+    // too few correct digits left to say anything about the volatility.
+    if value < 1e-10 * (m.spot * o.strike).sqrt() {
+        return Err(invalid(
+            "strike",
+            o.strike,
+            "closer to the forward, as the option is worth almost nothing",
+        ));
+    }
+    implied_vol::european(m, &otm, value)
 }
 
 /// Prices a European option by simulating both spot and variance with the

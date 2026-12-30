@@ -52,10 +52,19 @@ impl GridResult {
     }
 }
 
-/// Peizer-Pratt method 2 inversion of the binomial distribution.
-fn peizer_pratt(z: f64, n: f64) -> f64 {
+/// Peizer-Pratt method 2 inversion of the binomial distribution. Returns the
+/// probability and its complement, each to full relative accuracy.
+fn peizer_pratt(z: f64, n: f64) -> (f64, f64) {
     let a = z / (n + 1.0 / 3.0 + 0.1 / (n + 1.0));
-    0.5 + z.signum() * 0.5 * (-(-a * a * (n + 1.0 / 6.0)).exp_m1()).sqrt()
+    let e = (-a * a * (n + 1.0 / 6.0)).exp();
+    let root = (1.0 - e).sqrt();
+    let large = 0.5 * (1.0 + root);
+    let small = 0.5 * e / (1.0 + root);
+    if z >= 0.0 {
+        (large, small)
+    } else {
+        (small, large)
+    }
 }
 
 /// Prices an option on a recombining tree with the given number of steps.
@@ -77,24 +86,25 @@ pub fn price(
     };
     let dt = o.expiry / n as f64;
     let growth = ((m.rate - m.dividend) * dt).exp();
-    let (up, down, p) = match kind {
+    let (up, down, p_up, p_down) = match kind {
         TreeKind::CoxRossRubinstein => {
             let up = (m.vol * dt.sqrt()).exp();
             let down = 1.0 / up;
-            (up, down, (growth - down) / (up - down))
+            let p = (growth - down) / (up - down);
+            (up, down, p, 1.0 - p)
         }
         TreeKind::LeisenReimer => {
             let sd = m.vol * o.expiry.sqrt();
             let d2 = (m.forward(o.expiry) / o.strike).ln() / sd - 0.5 * sd;
-            let p = peizer_pratt(d2, n as f64);
-            let p_star = peizer_pratt(d2 + sd, n as f64);
-            let up = growth * p_star / p;
-            let down = growth * (1.0 - p_star) / (1.0 - p);
-            (up, down, p)
+            let (p_up, p_down) = peizer_pratt(d2, n as f64);
+            let (star_up, star_down) = peizer_pratt(d2 + sd, n as f64);
+            let up = growth * star_up / p_up;
+            let down = growth * star_down / p_down;
+            (up, down, p_up, p_down)
         }
     };
     // Also catches a NaN from a degenerate Leisen-Reimer tree.
-    if !(p > 0.0 && p < 1.0 && down > 0.0 && up.is_finite()) {
+    if !(p_up > 0.0 && p_down > 0.0 && 0.0 < down && down < up && up.is_finite()) {
         return Err(invalid(
             "steps",
             steps as f64,
@@ -103,7 +113,7 @@ pub fn price(
     }
 
     let discount = (-m.rate * dt).exp();
-    let (pu, pd) = (discount * p, discount * (1.0 - p));
+    let (pu, pd) = (discount * p_up, discount * p_down);
     let (log_up, log_down) = (up.ln(), down.ln());
     let ratio = up / down;
     let bottom = |level: usize| m.spot * (level as f64 * log_down).exp();

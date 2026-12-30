@@ -91,9 +91,9 @@ fn haug_barrier_table() {
 #[test]
 fn fang_oosterlee_heston_calls() {
     // The test case of Fang and Oosterlee (2008), section 5: at-the-money calls
-    // with zero rates, printed there as 5.785155450 and 22.318945791. The values
-    // below come from integrating to 25 digits with mpmath, and differ from the
-    // one-year figure in the paper only in the eighth decimal.
+    // with zero rates, printed there as 5.785155435 and 22.318945791474590. The
+    // values below come from integrating to 25 digits with mpmath and agree with
+    // the paper to nine decimals.
     let p = HestonParams {
         v0: 0.0175,
         kappa: 1.5768,

@@ -42,7 +42,7 @@ $ optpricer compare --type put --style american --spot 36 --strike 40 --rate 6% 
 Leisen-Reimer tree          4.486188
 Cox-Ross-Rubinstein tree    4.486626
 Finite differences          4.486634
-Monte Carlo                 4.472879  (standard error 0.000424, 95% interval 4.472049 to 4.473709)
+Monte Carlo                 4.476976  (standard error 0.000409, 95% interval 4.476175 to 4.477778)
 
 The simulation can exercise on 50 dates only, so it sits a little lower.
 ```
@@ -90,7 +90,7 @@ European put   10.8004
 American put   11.2959
   early exercise is worth 0.4955
   exercise now if the spot is below 75.29
-  simulation   11.2778 to 11.2802 (only 50 exercise dates, so a little lower)
+  simulation   11.2833 to 11.2857 (only 50 exercise dates, so a little lower)
 Volatility recovered from the price: 25.00%
 ```
 

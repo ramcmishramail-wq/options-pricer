@@ -1,7 +1,7 @@
 //! Closed-form single-barrier options with continuous monitoring
 //! (Reiner and Rubinstein, 1991).
 
-use crate::math::norm_cdf;
+use crate::math::{norm_cdf, norm_ln_cdf};
 use crate::types::{invalid, non_negative, positive, Market, OptionKind, Result, Vanilla};
 
 /// Which side the barrier is on, and what touching it does.
@@ -82,20 +82,22 @@ pub fn price(m: &Market, b: &Barrier) -> Result<f64> {
 
     let spot_pv = s * (-m.dividend * t).exp();
     let strike_pv = x * m.discount(t);
-    let reflect = (h / s).powf(2.0 * mu);
+    // (h / s)^p N(d). At a low volatility the power overflows while the
+    // probability underflows, so they are combined as logarithms.
+    let log_ratio = (h / s).ln();
+    let reflected = |p: f64, d: f64| (p * log_ratio + norm_ln_cdf(d)).exp();
     let direct =
         |d: f64| phi * (spot_pv * norm_cdf(phi * d) - strike_pv * norm_cdf(phi * (d - sd)));
     let mirrored = |d: f64| {
-        phi * reflect
-            * (spot_pv * (h / s).powi(2) * norm_cdf(eta * d) - strike_pv * norm_cdf(eta * (d - sd)))
+        phi * (spot_pv * reflected(2.0 * mu + 2.0, eta * d)
+            - strike_pv * reflected(2.0 * mu, eta * (d - sd)))
     };
     let (a, bb, c, d) = (direct(x1), direct(x2), mirrored(y1), mirrored(y2));
     let e = b.rebate
         * m.discount(t)
-        * (norm_cdf(eta * (x2 - sd)) - reflect * norm_cdf(eta * (y2 - sd)));
+        * (norm_cdf(eta * (x2 - sd)) - reflected(2.0 * mu, eta * (y2 - sd)));
     let f = b.rebate
-        * ((h / s).powf(mu + lambda) * norm_cdf(eta * z)
-            + (h / s).powf(mu - lambda) * norm_cdf(eta * (z - 2.0 * lambda * sd)));
+        * (reflected(mu + lambda, eta * z) + reflected(mu - lambda, eta * (z - 2.0 * lambda * sd)));
 
     let above = x > h;
     use BarrierType::*;

@@ -587,3 +587,131 @@ fn chain_files_are_checked() {
         assert_eq!(parse_csv(text).unwrap_err().line, line, "{text:?}");
     }
 }
+
+#[test]
+fn barriers_at_very_low_volatility() {
+    // The reflection term overflows on its own here; it used to give a price of
+    // zero without a warning.
+    use BarrierType::*;
+    for vol in [0.002, 0.01, 0.03] {
+        for (rate, level, inn, out) in [
+            (0.08, 104.0, UpIn, UpOut),
+            (-0.05, 97.0, DownIn, DownOut),
+            (0.08, 97.0, DownIn, DownOut),
+        ] {
+            let m = Market::new(100.0, rate, 0.0, vol);
+            let make = |barrier| Barrier {
+                option: Vanilla::call(90.0, 1.0),
+                barrier,
+                level,
+                rebate: 0.0,
+            };
+            let (i, o) = (make(inn), make(out));
+            let (i, o) = (
+                barrier::price(&m, &i).unwrap(),
+                barrier::price(&m, &o).unwrap(),
+            );
+            let vanilla = black_scholes::price(&m, &make(inn).option).unwrap();
+            close(i + o, vanilla, 1e-9, &format!("vol {vol} level {level}"));
+        }
+    }
+    // Growing at 8% with almost no noise, the spot is certain to pass 104.
+    let m = Market::new(100.0, 0.08, 0.0, 0.002);
+    let b = Barrier {
+        option: Vanilla::call(90.0, 1.0),
+        barrier: UpOut,
+        level: 104.0,
+        rebate: 0.0,
+    };
+    close(
+        barrier::price(&m, &b).unwrap(),
+        0.0,
+        1e-9,
+        "certain knock-out",
+    );
+}
+
+#[test]
+fn grid_copes_with_extreme_volatility() {
+    for (vol, expiry) in [(1.5, 4.0), (3.0, 9.0)] {
+        let m = Market::new(100.0, 0.08, 0.02, vol);
+        for kind in KINDS {
+            let o = Vanilla {
+                kind,
+                strike: 110.0,
+                expiry,
+            };
+            let fd = finite_difference::price(&m, &o, Style::European, Grid::default()).unwrap();
+            let g = black_scholes::greeks(&m, &o).unwrap();
+            close(
+                fd.price,
+                black_scholes::price(&m, &o).unwrap(),
+                5e-3,
+                "price",
+            );
+            close(fd.delta, g.delta, 1e-4, "delta");
+            close(fd.gamma, g.gamma, 1e-6, "gamma");
+        }
+    }
+}
+
+#[test]
+fn trees_deep_in_and_out_of_the_money() {
+    // The chance of a down move is far below 1e-16 here.
+    let m = Market::new(100.0, 0.05, 0.01, 0.1);
+    for (strike, kind) in [(50.0, OptionKind::Call), (200.0, OptionKind::Put)] {
+        let o = Vanilla {
+            kind,
+            strike,
+            expiry: 0.1,
+        };
+        let r = tree::price(&m, &o, Style::European, TreeKind::LeisenReimer, 501).unwrap();
+        let g = black_scholes::greeks(&m, &o).unwrap();
+        close(
+            r.price,
+            black_scholes::price(&m, &o).unwrap(),
+            1e-9,
+            "price",
+        );
+        close(r.delta, g.delta, 1e-3, "delta");
+        assert!(r.gamma.is_finite() && r.theta.is_finite(), "{r:?}");
+    }
+}
+
+#[test]
+fn simulated_american_prices_for_calls_and_puts() {
+    let config = McConfig {
+        paths: 100_000,
+        ..McConfig::default()
+    };
+    for (rate, dividend, vol, strike, expiry, kind) in [
+        (0.09, 0.076, 0.83, 136.0, 1.1, OptionKind::Call),
+        (0.03, 0.08, 0.3, 90.0, 1.0, OptionKind::Call),
+        (0.09, 0.003, 0.86, 86.0, 2.5, OptionKind::Call),
+        (0.08, 0.02, 0.4, 120.0, 1.0, OptionKind::Put),
+        (0.05, 0.0, 0.2, 95.0, 0.5, OptionKind::Put),
+    ] {
+        let m = Market::new(100.0, rate, dividend, vol);
+        let o = Vanilla {
+            kind,
+            strike,
+            expiry,
+        };
+        let grid = finite_difference::price(&m, &o, Style::American, Grid::default()).unwrap();
+        let mc = monte_carlo::american(&m, &o, &config).unwrap();
+        let gap = mc.price - grid.price;
+        // Fifty exercise dates are worth a little less than unlimited ones.
+        assert!(
+            gap < 4.0 * mc.std_error + 1e-3 && gap > -0.005 * grid.price,
+            "{m:?} {o:?}: {mc:?} against {}",
+            grid.price
+        );
+    }
+}
+
+#[test]
+fn smile_is_refused_where_the_option_is_worthless() {
+    let m = Market::new(100.0, 0.0, 0.0, 0.0);
+    assert!(heston::smile_vol(&m, &PARAMS, &Vanilla::call(130.0, 0.25)).is_ok());
+    assert!(heston::smile_vol(&m, &PARAMS, &Vanilla::call(2000.0, 0.02)).is_err());
+}

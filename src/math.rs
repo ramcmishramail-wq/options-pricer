@@ -17,55 +17,69 @@ pub fn norm_pdf(x: f64) -> f64 {
 /// error grows in the tail, so beyond three standard deviations a continued
 /// fraction takes over, which matters for deep out-of-the-money options.
 pub fn norm_cdf(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
-    }
     let z = x.abs();
-    let tail = if z > 38.0 {
-        0.0
+    let tail = if z < TAIL {
+        central_tail(z)
     } else {
-        let e = (-0.5 * z * z).exp();
-        if z < 3.0 {
-            let n = poly(
-                z,
-                &[
-                    3.526_249_659_989_11e-2,
-                    0.700_383_064_443_688,
-                    6.373_962_203_531_65,
-                    33.912_866_078_383,
-                    112.079_291_497_871,
-                    221.213_596_169_931,
-                    220.206_867_912_376,
-                ],
-            );
-            let d = poly(
-                z,
-                &[
-                    8.838_834_764_831_84e-2,
-                    1.755_667_163_182_64,
-                    16.064_177_579_207,
-                    86.780_732_202_946_1,
-                    296.564_248_779_674,
-                    637.333_633_378_831,
-                    793.826_512_519_948,
-                    440.413_735_824_752,
-                ],
-            );
-            e * n / d
-        } else {
-            // Continued fraction for the Mills ratio.
-            let mut f = z;
-            for k in (1..=30).rev() {
-                f = z + k as f64 / f;
-            }
-            e * INV_SQRT_2PI / f
-        }
+        norm_pdf(z) * mills_ratio(z)
     };
     if x > 0.0 {
         1.0 - tail
     } else {
         tail
     }
+}
+
+/// Logarithm of [`norm_cdf`], which stays finite long after the probability
+/// itself has become too small to represent.
+pub fn norm_ln_cdf(x: f64) -> f64 {
+    if x < -TAIL {
+        -0.5 * x * x + (INV_SQRT_2PI * mills_ratio(-x)).ln()
+    } else if x > TAIL {
+        (-norm_cdf(-x)).ln_1p()
+    } else {
+        norm_cdf(x).ln()
+    }
+}
+
+/// Where the continued fraction takes over from the rational approximation.
+const TAIL: f64 = 3.0;
+
+/// Upper tail probability for `0 <= z < TAIL`.
+fn central_tail(z: f64) -> f64 {
+    let n = poly(
+        z,
+        &[
+            3.526_249_659_989_11e-2,
+            0.700_383_064_443_688,
+            6.373_962_203_531_65,
+            33.912_866_078_383,
+            112.079_291_497_871,
+            221.213_596_169_931,
+            220.206_867_912_376,
+        ],
+    );
+    let d = poly(
+        z,
+        &[
+            8.838_834_764_831_84e-2,
+            1.755_667_163_182_64,
+            16.064_177_579_207,
+            86.780_732_202_946_1,
+            296.564_248_779_674,
+            637.333_633_378_831,
+            793.826_512_519_948,
+            440.413_735_824_752,
+        ],
+    );
+    (-0.5 * z * z).exp() * n / d
+}
+
+/// Upper tail probability divided by the density, for `z >= TAIL`.
+fn mills_ratio(z: f64) -> f64 {
+    // Continued fraction z + 1/(z + 2/(z + 3/...)), from the inside out.
+    let f = (1..=30).rev().fold(z, |f, k| z + k as f64 / f);
+    1.0 / f
 }
 
 /// Horner evaluation, highest power first.
@@ -310,7 +324,13 @@ mod tests {
             (-20.0, 2.753_624_118_606_233e-89),
         ] {
             close(norm_cdf(x) / p, 1.0, 1e-12);
+            close(norm_ln_cdf(x), f64::ln(p), 1e-12);
         }
+        assert!(norm_cdf(f64::NAN).is_nan());
+        assert_eq!(norm_cdf(-100.0), 0.0);
+        // ln N(-100), from mpmath.
+        close(norm_ln_cdf(-100.0), -5_005.524_208_694_205, 1e-9);
+        close(norm_ln_cdf(5.0), -2.866_516_129_637_636e-7, 1e-20);
     }
 
     #[test]

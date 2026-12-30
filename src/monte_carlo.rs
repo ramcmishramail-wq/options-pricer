@@ -9,7 +9,7 @@ use crate::barrier::Barrier;
 use crate::black_scholes::price_unchecked;
 use crate::math::solve;
 use crate::rng::Rng;
-use crate::types::{at_least, positive, Market, Result, Vanilla};
+use crate::types::{at_least, positive, Market, OptionKind, Result, Vanilla};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -46,6 +46,10 @@ impl McConfig {
 }
 
 /// A simulated price and its sampling error.
+///
+/// The standard error is itself estimated from the paths. It is too small when
+/// the price hangs on something so rare that hardly any path shows it, such as a
+/// barrier many standard deviations away.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct McResult {
     pub price: f64,
@@ -305,11 +309,50 @@ pub fn barrier(m: &Market, b: &Barrier, config: &McConfig) -> Result<McResult> {
     }))
 }
 
-const BASIS: usize = 4;
+/// Exercise rule for one date: a polynomial for how much the right to exercise
+/// later is worth on top of the European price.
+type Premium = [f64; 4];
 
-fn basis(moneyness: f64) -> [f64; BASIS] {
-    let x = moneyness - 1.0;
-    [1.0, x, x * x, x * x * x]
+/// Largest number of spot prices kept in memory while fitting the rule.
+const MAX_STORED: usize = 20_000_000;
+
+/// Value of exercising now, if that is the better choice.
+///
+/// Holding is worth the European price plus the fitted premium. The premium
+/// cannot be negative, so an option is never exercised for less than its
+/// European price.
+fn exercise(m: &Market, left: &Vanilla, s: f64, premium: &Premium) -> Option<Stop> {
+    let payoff = left.payoff(s);
+    if payoff <= 0.0 {
+        return None;
+    }
+    // A cheap lower bound on the European price settles most cases for a call.
+    let forward_value = left.kind.sign()
+        * (s * (-m.dividend * left.expiry).exp() - left.strike * m.discount(left.expiry));
+    if payoff <= forward_value {
+        return None;
+    }
+    let european = price_unchecked(&m.with_spot(s), left);
+    let (unit, basis) = regressors(left, s);
+    let extra: f64 = basis.iter().zip(premium).map(|(b, c)| b * c).sum();
+    (payoff > european + unit * extra.max(0.0)).then_some(Stop { payoff, european })
+}
+
+struct Stop {
+    payoff: f64,
+    european: f64,
+}
+
+/// Unit in which the premium is measured, and powers of a moneyness that runs
+/// from 0 at the strike to 1 deep in the money. Measuring a call in units of the
+/// spot keeps the few paths that rise very far from dominating the fit.
+fn regressors(o: &Vanilla, s: f64) -> (f64, Premium) {
+    let (unit, ratio) = match o.kind {
+        OptionKind::Call => (s, o.strike / s),
+        OptionKind::Put => (o.strike, s / o.strike),
+    };
+    let x = 1.0 - ratio;
+    (unit, [1.0, x, x * x, x * x * x])
 }
 
 /// American option by least-squares Monte Carlo (Longstaff and Schwartz, 2001).
@@ -317,7 +360,11 @@ fn basis(moneyness: f64) -> [f64; BASIS] {
 /// The exercise rule is fitted on one set of paths (a quarter of the budget)
 /// and valued on a fresh set. The estimate is then the value of a rule somebody
 /// could actually follow, so it is biased low if at all, never high by
-/// overfitting. The matching European option is the control.
+/// overfitting. The matching European option is the control, both in the
+/// valuation and in the regression, which only has to learn what early exercise
+/// adds to it.
+///
+/// The option can be exercised at the end of each of the `config.steps` steps.
 pub fn american(m: &Market, o: &Vanilla, config: &McConfig) -> Result<McResult> {
     m.validate()?;
     o.validate()?;
@@ -327,18 +374,16 @@ pub fn american(m: &Market, o: &Vanilla, config: &McConfig) -> Result<McResult> 
     let n = config.steps;
     let dt = o.expiry / n as f64;
     let st = step(m, dt);
-    let df = m.discount(dt);
-    let rule = fit_exercise_rule(m, o, config, &st, df);
+    let fitting_pairs = (config.paths / 8).min(MAX_STORED / (2 * n)).max(50);
+    let rule = fit_exercise_rule(m, o, config, &st, fitting_pairs);
 
     let valuation = McConfig {
-        paths: config.paths - config.paths / 4,
+        paths: config.paths.saturating_sub(2 * fitting_pairs).max(2),
         ..*config
     };
-    let european = price_unchecked(m, o);
-    let mut result = run(&valuation, european, || {
+    let mut result = run(&valuation, price_unchecked(m, o), || {
         let mut z = vec![0.0; n];
-        let rule = &rule;
-        let st = &st;
+        let (rule, st) = (&rule, &st);
         move |rng: &mut Rng| {
             z.iter_mut().for_each(|z| *z = rng.normal());
             antithetic(&z, |z| {
@@ -346,32 +391,21 @@ pub fn american(m: &Market, o: &Vanilla, config: &McConfig) -> Result<McResult> 
                 for (i, z) in z.enumerate() {
                     x += st.drift + st.sd * z;
                     let s = m.spot * x.exp();
-                    let now = o.payoff(s);
-                    let stop = i + 1 == n
-                        || (now > 0.0
-                            && rule[i].is_some_and(|c| {
-                                let hold: f64 =
-                                    basis(s / o.strike).iter().zip(c).map(|(b, c)| b * c).sum();
-                                now >= hold * o.strike
-                            }));
-                    if stop {
-                        let t = (i + 1) as f64 * dt;
-                        let left = Vanilla {
-                            expiry: (o.expiry - t).max(0.0),
-                            ..*o
-                        };
+                    let t = (i + 1) as f64 * dt;
+                    if i + 1 == n {
+                        let pv = m.discount(o.expiry) * o.payoff(s);
+                        return (pv, pv);
+                    }
+                    let left = remaining(o, t);
+                    let stop = rule[i].and_then(|premium| exercise(m, &left, s, &premium));
+                    if let Some(stop) = stop {
                         // The discounted European price is a martingale, so
                         // stopping it early leaves its mean unchanged.
-                        let control = if i + 1 == n {
-                            now
-                        } else {
-                            price_unchecked(&m.with_spot(s), &left)
-                        };
-                        let pv = m.discount(t);
-                        return (pv * now, pv * control);
+                        let df = m.discount(t);
+                        return (df * stop.payoff, df * stop.european);
                     }
                 }
-                unreachable!("the last step always stops")
+                unreachable!("there is at least one step, and the last one returns")
             })
         }
     });
@@ -380,17 +414,25 @@ pub fn american(m: &Market, o: &Vanilla, config: &McConfig) -> Result<McResult> 
     Ok(result)
 }
 
-/// Regression coefficients of the continuation value (in units of the strike)
-/// after each step, or `None` where too few paths are in the money.
+fn remaining(o: &Vanilla, elapsed: f64) -> Vanilla {
+    Vanilla {
+        expiry: (o.expiry - elapsed).max(0.0),
+        ..*o
+    }
+}
+
+/// Fits the early-exercise premium at each date, working back from expiry.
+/// `None` means too few paths are in the money there to say, so hold.
 fn fit_exercise_rule(
     m: &Market,
     o: &Vanilla,
     config: &McConfig,
     st: &Step,
-    df: f64,
-) -> Vec<Option<[f64; BASIS]>> {
+    pairs: usize,
+) -> Vec<Option<Premium>> {
     let n = config.steps;
-    let pairs = (config.paths / 8).max(50);
+    let dt = o.expiry / n as f64;
+    let df = m.discount(dt);
     let mut rng = Rng::new(config.seed ^ 0x5bd1_e995_9e37_79b9);
     let mut logs = vec![0.0; pairs * 2];
     // spots[i] holds every path after step i + 1.
@@ -406,42 +448,38 @@ fn fit_exercise_rule(
         .collect();
 
     let mut rule = vec![None; n];
-    let mut cash: Vec<f64> = spots[n - 1].iter().map(|&s| o.payoff(s)).collect();
+    // For each path, what stopping by the later rules pays beyond the European
+    // price at that moment. Its expected value today is the premium. A path held
+    // to expiry earns nothing extra.
+    let mut extra = vec![0.0; pairs * 2];
     for i in (0..n - 1).rev() {
-        cash.iter_mut().for_each(|c| *c *= df);
-        let mut xtx = [[0.0; BASIS]; BASIS];
-        let mut xty = [0.0; BASIS];
+        extra.iter_mut().for_each(|e| *e *= df);
+        let mut xtx = [[0.0; 4]; 4];
+        let mut xty = [0.0; 4];
         let mut in_the_money = 0;
-        for (&s, &c) in spots[i].iter().zip(&cash) {
+        for (&s, &e) in spots[i].iter().zip(&extra) {
             if o.payoff(s) > 0.0 {
                 in_the_money += 1;
-                let row = basis(s / o.strike);
-                for j in 0..BASIS {
-                    xty[j] += row[j] * c / o.strike;
-                    for k in 0..BASIS {
+                let (unit, row) = regressors(o, s);
+                for j in 0..4 {
+                    xty[j] += row[j] * e / unit;
+                    for k in 0..4 {
                         xtx[j][k] += row[j] * row[k];
                     }
                 }
             }
         }
-        if in_the_money < 10 * BASIS {
+        if in_the_money < 40 {
             continue;
         }
-        let Some(coefficients) = solve(xtx, xty) else {
+        let Some(premium) = solve(xtx, xty) else {
             continue;
         };
-        rule[i] = Some(coefficients);
-        for (&s, c) in spots[i].iter().zip(cash.iter_mut()) {
-            let now = o.payoff(s);
-            if now > 0.0 {
-                let hold: f64 = basis(s / o.strike)
-                    .iter()
-                    .zip(coefficients)
-                    .map(|(b, c)| b * c)
-                    .sum();
-                if now >= hold * o.strike {
-                    *c = now;
-                }
+        rule[i] = Some(premium);
+        let left = remaining(o, (i + 1) as f64 * dt);
+        for (&s, e) in spots[i].iter().zip(extra.iter_mut()) {
+            if let Some(stop) = exercise(m, &left, s, &premium) {
+                *e = stop.payoff - stop.european;
             }
         }
     }

@@ -7,6 +7,10 @@
 //! them near expiry, where an American exercise boundary moves fastest. Early
 //! exercise is imposed inside the tridiagonal solve (Brennan and Schwartz).
 //!
+//! A call has no upper limit, and its values far up the grid would swamp the
+//! ones that matter. The solver therefore works with a call's value divided by
+//! the spot, which stays below one, and with a put's value as it is.
+//!
 //! Dividends can be a continuous yield, dated cash amounts, or both. The spot
 //! falls by the cash amount on its date, so the solver stops there, reads the
 //! option value at the lower spot, and carries on.
@@ -124,7 +128,15 @@ pub fn solve_with_dividends(
     let mid = n / 2;
     let sd = m.vol * o.expiry.sqrt();
     let var = m.vol * m.vol;
-    let nu = m.rate - m.dividend - 0.5 * var;
+    // Dividing a call by the spot changes the equation to one of the same form,
+    // with this drift of log-spot and this discount rate.
+    let is_call = o.kind == OptionKind::Call;
+    let (nu, discount_rate) = if is_call {
+        (m.rate - m.dividend + 0.5 * var, m.dividend)
+    } else {
+        (m.rate - m.dividend - 0.5 * var, m.rate)
+    };
+    let unit = |s: f64| if is_call { s } else { 1.0 };
     let half_width = (5.0 * sd + (nu * o.expiry).abs())
         .max((o.strike / m.spot).ln().abs() + 3.0 * sd)
         + (1.0 + total_cash / m.spot).ln();
@@ -139,20 +151,17 @@ pub fn solve_with_dividends(
 
     // For a call the arrays run from high spot to low, so that the exercise
     // region is always at the start and one solver handles both kinds.
-    let direction = match o.kind {
-        OptionKind::Put => 1.0,
-        OptionKind::Call => -1.0,
-    };
+    let direction = -o.kind.sign();
     let spot_at = |i: usize| m.spot * (direction * (i as f64 - mid as f64) * h).exp();
     let spots: Vec<f64> = (0..=n).map(spot_at).collect();
-    let payoff: Vec<f64> = spots.iter().map(|&s| o.payoff(s)).collect();
+    let payoff: Vec<f64> = spots.iter().map(|&s| o.payoff(s) / unit(s)).collect();
 
     // Generator coefficients: L v = lower v[i-1] + diag v[i] + upper v[i+1].
     let diffusion = 0.5 * var / (h * h);
     let advection = direction * nu / (2.0 * h);
     let lower = diffusion - advection;
     let upper = diffusion + advection;
-    let diag = -2.0 * diffusion - m.rate;
+    let diag = -2.0 * diffusion - discount_rate;
 
     // Value far from the strike: what the forward contract is worth, or what
     // exercising gives if that is more. `cash` lists the dividends between now
@@ -190,8 +199,8 @@ pub fn solve_with_dividends(
             for i in 1..n {
                 rhs[i] = v[i] + explicit * (lower * v[i - 1] + diag * v[i] + upper * v[i + 1]);
             }
-            let first = boundary_value(spots[0], end, paid);
-            let last = boundary_value(spots[n], end, paid);
+            let first = boundary_value(spots[0], end, paid) / unit(spots[0]);
+            let last = boundary_value(spots[n], end, paid) / unit(spots[n]);
             let w = implicit * dt;
             let (a, b, c) = (-w * lower, 1.0 - w * diag, -w * upper);
             // Eliminate the upper diagonal from the far end, then substitute
@@ -223,11 +232,12 @@ pub fn solve_with_dividends(
             for (i, value) in v.iter_mut().enumerate() {
                 let s = (spots[i] - d.amount).max(0.0);
                 let position = mid as f64 + direction * (s / m.spot).ln() / h;
-                *value = if position >= 0.0 && position <= n as f64 {
-                    interpolate(&after, position)
+                let ex_dividend = if position >= 0.0 && position <= n as f64 {
+                    interpolate(&after, position) * unit(s)
                 } else {
                     boundary_value(s, segment_end, paid)
                 };
+                *value = ex_dividend / unit(spots[i]);
                 if american {
                     *value = value.max(payoff[i]);
                 }
@@ -236,12 +246,24 @@ pub fn solve_with_dividends(
         segment_start = segment_end;
     }
 
-    let vx = direction * (v[mid + 1] - v[mid - 1]) / (2.0 * h);
-    let vxx = (v[mid + 1] - 2.0 * v[mid] + v[mid - 1]) / (h * h);
-    let delta = vx / m.spot;
-    let gamma = (vxx - vx) / (m.spot * m.spot);
+    let slope = direction * (v[mid + 1] - v[mid - 1]) / (2.0 * h);
+    let curvature = (v[mid + 1] - 2.0 * v[mid] + v[mid - 1]) / (h * h);
+    // Back from derivatives in log-spot to derivatives in spot.
+    let (price, delta, gamma) = if is_call {
+        (
+            m.spot * v[mid],
+            v[mid] + slope,
+            (slope + curvature) / m.spot,
+        )
+    } else {
+        (
+            v[mid],
+            slope / m.spot,
+            (curvature - slope) / (m.spot * m.spot),
+        )
+    };
     Ok(Solution {
-        result: GridResult::from_equation(m, o, style, v[mid], delta, gamma),
+        result: GridResult::from_equation(m, o, style, price, delta, gamma),
         exercise_boundary: boundary,
     })
 }
@@ -280,10 +302,11 @@ fn smooth_strike(v: &mut [f64], spots: &[f64], o: &Vanilla, h: f64) {
     for (value, &s) in v.iter_mut().zip(spots) {
         let (lo, hi) = (s * (-0.5 * h).exp(), s * (0.5 * h).exp());
         if lo < o.strike && o.strike < hi {
-            // Average of the payoff over log-spot, integrated exactly.
+            // Average over log-spot, integrated exactly. A call's payoff is
+            // divided by the spot, like everything else on its grid.
             let k = o.strike;
             let integral = match o.kind {
-                OptionKind::Call => (hi - k) - k * (hi / k).ln(),
+                OptionKind::Call => (hi / k).ln() - (1.0 - k / hi),
                 OptionKind::Put => k * (k / lo).ln() - (k - lo),
             };
             *value = integral / h;
