@@ -1,6 +1,6 @@
 # options-pricer
 
-Option pricing in Rust, with no dependencies. It prices the same contract several independent ways, computes the Greeks, backs out implied volatility and fits a stochastic-volatility model to a chain of quotes. Use it as a library or from the command line.
+Option pricing in Rust, with no dependencies. It prices the same contract several independent ways, computes the Greeks, backs out implied volatility and fits a stochastic-volatility model to a chain of quotes. Use it as a library, from the command line or [in your browser](https://ramcmishramail-wq.github.io/options-pricer/).
 
 ![Pricing error of two binomial trees against the number of steps](docs/convergence.svg)
 
@@ -98,18 +98,18 @@ Volatility recovered from the price: 25.00%
 
 ## In the browser
 
-The folder `web/` holds a page that runs the same library in your browser, compiled to WebAssembly. Move a slider and everything is priced again at once. Nothing you type leaves your device.
+**[Open the page](https://ramcmishramail-wq.github.io/options-pricer/)**, which runs the same library in your browser, compiled to WebAssembly. Move a slider and everything is priced again at once. Nothing you type leaves your device.
 
 ![The page showing the profit and loss of an iron condor](docs/page.png)
 
-It has six views: one option with its Greeks and exercise boundary, multi-leg strategies, a hedging simulator, the volatility smile, a surface fitted to quotes that you paste, and a race between the pricing methods.
+The page has six views: one option with its Greeks and exercise boundary, multi-leg strategies, a hedging simulator, the volatility smile, a surface fitted to quotes that you paste, and a race between the pricing methods.
+
+Its source is in `web/`. To run it yourself, build it and open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
 
 ```sh
 ./web/build.sh
 python3 -m http.server --directory web
 ```
-
-Then open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
 
 ## Early exercise
 
@@ -136,7 +136,7 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 - **Against published numbers:** Hull's textbook example, the American puts in Longstaff and Schwartz (2001), Haug's barrier table, and the Heston test case of Fang and Oosterlee (2008).
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
 - **Against theory:** simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
-
+- **Against QuantLib:** 1,050 random contracts priced by [QuantLib](https://www.quantlib.org), an independent and widely used library. [`generate.py`](tests/quantlib/generate.py) makes them, and can make more.
 - **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, and reloads it. Without Chrome, that part is skipped.
 
 ```sh
