@@ -274,7 +274,7 @@ impl Book {
                 weights += weight;
             }
         }
-        Ok((weights > 0.0).then(|| total / weights))
+        Ok((weights > 0.0).then_some(total / weights))
     }
 
     /// The loss over some time that only the worst cases exceed, where `chance`
