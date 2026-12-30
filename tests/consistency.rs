@@ -566,6 +566,26 @@ fn strategy_profiles() {
         "delta",
     );
 
+    // 0.1 + 0.2 - 0.3 is not zero in binary arithmetic, but there is a limit.
+    let call = |quantity, strike| Leg {
+        quantity,
+        instrument: Instrument::Option(Vanilla::call(strike, 0.25)),
+    };
+    let legs = vec![call(0.1, 90.0), call(0.2, 95.0), call(-0.3, 100.0)];
+    let p = Strategy::new(legs).unwrap().profile(&m).unwrap();
+    close(
+        p.max_profit.unwrap() + p.max_loss.unwrap(),
+        2.0,
+        1e-12,
+        "range",
+    );
+
+    // Worth nothing, as the spot will not come near 30.
+    let far = Strategy::butterfly(10.0, 20.0, 30.0, 0.01).unwrap();
+    let p = far.profile(&Market::new(100.0, 0.0, 0.0, 0.25)).unwrap();
+    assert!(p.cost == 0.0 && p.max_loss.unwrap().is_sign_positive());
+    assert_eq!(p.break_evens, [10.0, 30.0]);
+
     assert!(Strategy::strangle(110.0, 90.0, 0.25).is_err());
 }
 
@@ -598,7 +618,7 @@ fn chance_of_profit_matches_the_final_distribution() {
         close(p.chance_of_profit, want, 1e-4, "chance of profit");
     }
 
-    // Nothing to gain: a short stock position that starts at its best.
+    // Nothing to gain: a sold and a bought put that cancel.
     let hopeless = Strategy::new(vec![
         Leg {
             quantity: -1.0,
@@ -634,6 +654,12 @@ fn degenerate_and_invalid_inputs() {
         black_scholes::price(&now, &Vanilla::put(100.0, 0.0)),
         Ok(0.0)
     );
+
+    // A worthless put costs 0 and not -0.
+    for (strike, expiry) in [(50.0, 0.001), (100.0, 0.0)] {
+        let price = black_scholes::price(&now, &Vanilla::put(strike, expiry)).unwrap();
+        assert!(price == 0.0 && price.is_sign_positive());
+    }
 
     let o = Vanilla::call(100.0, 1.0);
     for bad in [

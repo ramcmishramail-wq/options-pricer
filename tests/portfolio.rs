@@ -196,10 +196,15 @@ fn the_greeks_explain_small_changes() {
     close(e.parts.delta, -600.0, 1e-9, "delta");
     close(e.unexplained(), 0.0, 1e-9, "unexplained");
 
+    // Not the same positions: another quantity, another style, one fewer.
     let mut other = book.clone();
     other.positions[1].quantity = 1.0;
     let error = book.explain(&other).unwrap_err().to_string();
     assert!(error.contains("position is 2"), "{error}");
+    let mut other = book.clone();
+    other.positions[3] = option(-200.0, Vanilla::put(95.0, 0.5), Style::American, 0.24);
+    let error = book.explain(&other).unwrap_err().to_string();
+    assert!(error.contains("position is 4"), "{error}");
     other.positions.pop();
     assert!(book.explain(&other).is_err());
 }

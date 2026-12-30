@@ -32,7 +32,8 @@ pub struct Profile {
     pub break_evens: Vec<f64>,
     /// `None` when the profit has no limit.
     pub max_profit: Option<f64>,
-    /// Largest loss as a positive number. `None` when it has no limit.
+    /// Largest loss as a positive number, or a negative one if even the worst
+    /// case gains. `None` when it has no limit.
     pub max_loss: Option<f64>,
     /// Probability of ending with a profit if the spot grows at the interest
     /// rate and has the market's volatility. That is the assumption behind the
@@ -203,15 +204,18 @@ impl Strategy {
         corners.dedup();
         let profit = |s: f64| self.payoff(s) - cost;
 
-        // Slope of the payoff above the highest strike.
-        let final_slope: f64 = self
-            .legs
-            .iter()
-            .filter(
-                |leg| !matches!(leg.instrument, Instrument::Option(o) if o.kind == OptionKind::Put),
-            )
-            .map(|leg| leg.quantity)
-            .sum();
+        // Slope of the payoff above the highest strike. Quantities such as 0.1,
+        // 0.2 and -0.3 cancel only up to a rounding error.
+        let (mut final_slope, mut size) = (0.0, 0.0);
+        for leg in &self.legs {
+            if !matches!(leg.instrument, Instrument::Option(o) if o.kind == OptionKind::Put) {
+                final_slope += leg.quantity;
+                size += leg.quantity.abs();
+            }
+        }
+        if final_slope.abs() < 1e-12 * size {
+            final_slope = 0.0;
+        }
 
         let mut break_evens = Vec::new();
         for pair in corners.windows(2) {
@@ -220,7 +224,8 @@ impl Strategy {
                 break_evens.push(pair[0] + (pair[1] - pair[0]) * a / (a - b));
             }
         }
-        for &corner in &corners {
+        // The first corner is a spot of zero, which is no price to break even at.
+        for &corner in &corners[1..] {
             if profit(corner) == 0.0 {
                 break_evens.push(corner);
             }
@@ -253,7 +258,8 @@ impl Strategy {
             cost,
             break_evens,
             max_profit: (final_slope <= 0.0).then_some(best),
-            max_loss: (final_slope >= 0.0).then_some(-worst),
+            // Not `-worst`, which would turn 0 into -0.
+            max_loss: (final_slope >= 0.0).then_some(0.0 - worst),
             chance_of_profit,
         })
     }

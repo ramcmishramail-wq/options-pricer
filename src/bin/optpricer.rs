@@ -231,6 +231,25 @@ fn say<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// A number with this many decimals, and without a minus sign if all of them
+/// are zero.
+fn fixed(value: f64, digits: usize) -> String {
+    let text = format!("{value:.digits$}");
+    match text.strip_prefix('-') {
+        Some(rest) if rest.bytes().all(|b| matches!(b, b'0' | b'.')) => rest.into(),
+        _ => text,
+    }
+}
+
+fn percent(value: f64, digits: usize) -> String {
+    fixed(100.0 * value, digits) + "%"
+}
+
+/// A percentage somebody typed, with only the decimals it needs.
+fn typed_percent(value: f64) -> String {
+    format!("{}%", (1e6 * value).round() / 1e4)
+}
+
 fn simulated(r: &McResult) -> String {
     let (low, high) = r.confidence_interval();
     format!(
@@ -319,7 +338,7 @@ fn greeks_table(g: &Greeks) -> String {
     ];
     let mut out = String::new();
     for (name, value, unit) in rows {
-        let _ = writeln!(out, "{name:<8}{value:>12.6}  {unit}");
+        let _ = writeln!(out, "{name:<8}{:>12}  {unit}", fixed(value, 6));
     }
     out
 }
@@ -356,23 +375,23 @@ fn cmd_iv(mut a: Args) -> CliResult<String> {
     }
     .map_err(say)?;
     a.finish()?;
-    Ok(format!("{vol:.6}  ({:.2}%)\n", 100.0 * vol))
+    Ok(format!("{vol:.6}  ({})\n", percent(vol, 2)))
 }
 
 fn cmd_compare(mut a: Args) -> CliResult<String> {
     let (m, o, style) = (a.market_with_vol()?, a.option()?, a.style()?);
     let config = a.simulation()?;
     a.finish()?;
-    let european = black_scholes::price(&m, &o).map_err(say)?;
-    let best = match style {
-        Style::European => ("Black-Scholes", Ok(european)),
+    let (best, exact) = match style {
+        Style::European => ("Black-Scholes", black_scholes::price(&m, &o)),
         Style::American => ("Exercise boundary", american::price(&m, &o)),
     };
+    let exact = exact.map_err(say)?;
     let on_tree = |kind| tree::price(&m, &o, style, kind, 1001).map(|r| r.price);
     let on_grid = finite_difference::price(&m, &o, style, Grid::default()).map(|r| r.price);
     let mut out = String::new();
     for (name, price) in [
-        best,
+        (best, Ok(exact)),
         ("Leisen-Reimer tree", on_tree(TreeKind::LeisenReimer)),
         (
             "Cox-Ross-Rubinstein tree",
@@ -392,7 +411,7 @@ fn cmd_compare(mut a: Args) -> CliResult<String> {
     }
     .map_err(say)?;
     let _ = writeln!(out, "{:<28}{}", "Monte Carlo", simulated(&r));
-    if style == Style::American {
+    if style == Style::American && exact - r.price > r.std_error.max(1e-6) {
         let _ = writeln!(
             out,
             "\nThe simulation can exercise on {} dates only, so it sits a little lower.",
@@ -479,7 +498,7 @@ fn cmd_heston(mut a: Args) -> CliResult<String> {
     let mut out = format!("{:<28}{price:.6}\n", "Price");
     // Far in the wings the time value can be too small to invert.
     if let Ok(vol) = heston::smile_vol(&m, &p, &o) {
-        let _ = writeln!(out, "{:<28}{:.2}%", "Black-Scholes volatility", 100.0 * vol);
+        let _ = writeln!(out, "{:<28}{}", "Black-Scholes volatility", percent(vol, 2));
     }
     if !p.satisfies_feller() {
         out += "Note: 2 kappa theta < xi^2, so the variance can touch zero.\n";
@@ -520,16 +539,25 @@ fn cmd_strategy(mut a: Args) -> CliResult<String> {
         };
         let _ = writeln!(out, "{:>+4}  {what}", leg.quantity);
     }
+    out.push('\n');
     let p = strategy.profile(&m).map_err(say)?;
     let label = if p.cost >= 0.0 { "Cost" } else { "Credit" };
-    let limit = |v: Option<f64>| v.map_or("unlimited".into(), |v| format!("{v:.4}"));
-    let break_evens: Vec<String> = p.break_evens.iter().map(|b| format!("{b:.4}")).collect();
-    let _ = writeln!(out, "\n{label:<14}{:.4}", p.cost.abs());
-    let _ = writeln!(out, "{:<14}{}", "Max profit", limit(p.max_profit));
-    let _ = writeln!(out, "{:<14}{}", "Max loss", limit(p.max_loss));
-    let _ = writeln!(out, "{:<14}{}", "Break-even", break_evens.join(", "));
-    let chance = 100.0 * p.chance_of_profit;
-    let _ = writeln!(out, "{:<14}{chance:.1}%\n", "Profit chance");
+    let limit = |v: Option<f64>| v.map_or("unlimited".into(), |v| fixed(v, 4));
+    let break_evens: Vec<String> = p.break_evens.iter().map(|&b| fixed(b, 4)).collect();
+    let break_evens = match &break_evens[..] {
+        [] => "none".into(),
+        some => some.join(", "),
+    };
+    for (name, value) in [
+        (label, fixed(p.cost.abs(), 4)),
+        ("Max profit", limit(p.max_profit)),
+        ("Max loss", limit(p.max_loss)),
+        ("Break-even", break_evens),
+        ("Profit chance", percent(p.chance_of_profit, 1)),
+    ] {
+        let _ = writeln!(out, "{name:<14}{value}");
+    }
+    out.push('\n');
     out += &greeks_table(&strategy.greeks(&m).map_err(say)?);
     Ok(out)
 }
@@ -560,7 +588,7 @@ fn cmd_hedge(mut a: Args) -> CliResult<String> {
         ("95th percentile", r.quantile(0.95)),
         ("Average of worst 5%", -r.expected_shortfall(0.05)),
     ] {
-        let _ = writeln!(out, "{name:<22}{value:>10.4}");
+        let _ = writeln!(out, "{name:<22}{:>10}", fixed(value, 4));
     }
     Ok(out)
 }
@@ -582,7 +610,7 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
         "{:>6}{:>7}{:>12}{:>9}{:>10}{:>9}\n",
         "expiry", "pairs", "forward", "rate", "dividend", "error"
     );
-    let percent = |v: f64| format!("{:.2}%", 100.0 * v);
+    let error = |e: Option<f64>| e.map_or("?".into(), |e| percent(e, 2));
     let mut odd = String::new();
     for f in &found.expiries {
         let _ = writeln!(
@@ -591,9 +619,9 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
             f.expiry,
             f.pairs.len(),
             f.price,
-            percent(f.rate),
-            percent(f.dividend),
-            f.error.map_or("?".into(), percent),
+            percent(f.rate, 2),
+            percent(f.dividend, 2),
+            error(f.error),
         );
         for p in f.pairs.iter().filter(|p| p.suspect) {
             let _ = writeln!(
@@ -609,9 +637,9 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
         out,
         "{:<25}{:>9}{:>10}{:>9}",
         "all",
-        percent(found.rate),
-        percent(found.dividend),
-        found.error.map_or("?".into(), percent)
+        percent(found.rate, 2),
+        percent(found.dividend, 2),
+        error(found.error)
     );
     if !odd.is_empty() {
         out += "\n";
@@ -636,9 +664,9 @@ fn read_chain(mut a: Args) -> CliResult<(Market, Vec<chain::Quote>, String)> {
             Ok(found) => {
                 (m.rate, m.dividend) = (found.rate, found.dividend);
                 format!(
-                    "Rate {:.2}% and dividend yield {:.2}%, read from the calls and puts\n\n",
-                    100.0 * m.rate,
-                    100.0 * m.dividend
+                    "Rate {} and dividend yield {}, read from the calls and puts\n\n",
+                    percent(m.rate, 2),
+                    percent(m.dividend, 2)
                 )
             }
             Err(e) => format!("Rate and dividend yield taken as 0: {e}\n\n"),
@@ -665,14 +693,14 @@ fn cmd_surface(a: Args) -> CliResult<String> {
         let v = s.svi;
         let _ = writeln!(
             out,
-            "{:>7.3}{:>10.5}{:>9.4}{:>9.4}{:>9.4}{:>9.4}{:>11.3}%",
+            "{:>7.3}{:>10.5}{:>9.4}{:>9.4}{:>9.4}{:>9.4}{:>12}",
             s.expiry,
             v.a,
             v.b,
             v.rho,
             v.m,
             v.s,
-            100.0 * s.rmse
+            percent(s.rmse, 3)
         );
     }
 
@@ -685,11 +713,11 @@ fn cmd_surface(a: Args) -> CliResult<String> {
     for s in surface.slices() {
         let _ = write!(out, "{:>7.3}", s.expiry);
         for k in strikes {
-            let implied = 100.0 * surface.vol(k, s.expiry).map_err(say)?;
+            let implied = percent(surface.vol(k, s.expiry).map_err(say)?, 2);
             let local = surface
                 .local_vol(k, s.expiry)
-                .map_or("-".into(), |v| format!("{:.2}%", 100.0 * v));
-            let _ = write!(out, "{:>16}", format!("{implied:.2}% / {local}"));
+                .map_or("-".into(), |v| percent(v, 2));
+            let _ = write!(out, "{:>16}", format!("{implied} / {local}"));
         }
         out.push('\n');
     }
@@ -702,11 +730,11 @@ fn cmd_surface(a: Args) -> CliResult<String> {
         let _ = match problem {
             Arbitrage::Butterfly { strike, expiry } => writeln!(
                 out,
-                "\nButterfly arbitrage near strike {strike:.2} at expiry {expiry}"
+                "\nButterfly arbitrage near strike {strike:.2} at expiry {expiry:.3}"
             ),
             Arbitrage::Calendar { strike, near, far } => writeln!(
                 out,
-                "\nCalendar arbitrage near strike {strike:.2} between expiries {near} and {far}"
+                "\nCalendar arbitrage near strike {strike:.2} between expiries {near:.3} and {far:.3}"
             ),
         };
     }
@@ -742,8 +770,8 @@ fn cmd_smile(a: Args) -> CliResult<String> {
                     .as_ref()
                     .ok()
                     .and_then(|f| heston::smile_vol(&m, &f.params, &q.option).ok())
-                    .map_or("-".into(), |v| format!("{:.2}%", 100.0 * v));
-                let _ = writeln!(out, "{:>9.2}%{model:>10}", 100.0 * v.vol);
+                    .map_or("-".into(), |v| percent(v, 2));
+                let _ = writeln!(out, "{:>10}{model:>10}", percent(v.vol, 2));
             }
         }
     }
@@ -791,11 +819,12 @@ fn book_table(
     );
     let figures = |value: f64, g: &Greeks| {
         format!(
-            "{value:>11.2}{:>9.2}{:>9.2}{:>9.2}{:>11.2}\n",
-            g.delta,
-            g.gamma,
-            g.vega / 100.0,
-            g.theta / 365.0
+            "{:>11}{:>9}{:>9}{:>9}{:>11}\n",
+            fixed(value, 2),
+            fixed(g.delta, 2),
+            fixed(g.gamma, 2),
+            fixed(g.vega / 100.0, 2),
+            fixed(g.theta / 365.0, 2)
         )
     };
     for (i, (p, e)) in book.positions.iter().zip(entries).enumerate() {
@@ -834,15 +863,29 @@ fn stress_table(book: &Book, years: f64) -> options_pricer::Result<String> {
     let names = moves.map(|change| format!("{:>10}", format!("{:+.0}%", 100.0 * change)));
     let mut out = format!("     {}\n", names.concat());
     let now = book.value()?;
-    for vol in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+    let profits = |vol: f64| -> options_pricer::Result<(f64, Vec<f64>)> {
         let later = book.after(&Change {
             vol,
             years,
             ..Change::default()
         });
+        let values = later.values_at(&spots)?;
+        Ok((vol, values.iter().map(|value| value - now).collect()))
+    };
+    let rows = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+        .into_iter()
+        .map(profits)
+        .collect::<Result<Vec<_>, _>>()?;
+    let largest = rows.iter().flat_map(|(_, row)| row);
+    let digits = match largest.fold(0.0_f64, |top, p| top.max(p.abs())) {
+        top if top >= 100.0 => 0,
+        top if top >= 10.0 => 1,
+        _ => 2,
+    };
+    for (vol, row) in rows {
         let _ = write!(out, "x{vol:.2}");
-        for value in later.values_at(&spots)? {
-            let _ = write!(out, "{:>10.0}", value - now);
+        for profit in row {
+            let _ = write!(out, "{:>10}", fixed(profit, digits));
         }
         out += "\n";
     }
@@ -853,7 +896,15 @@ fn cmd_book(mut a: Args) -> CliResult<String> {
     let m = a.market()?;
     let path = a.required("file")?;
     let days = a.number_or("days", 7.0)?;
+    if days <= 0.0 {
+        return Err(format!("--days is {days}, but it must be above zero"));
+    }
     let confidence = a.number_or("confidence", 0.99)?;
+    if confidence <= 0.0 || confidence >= 1.0 {
+        return Err(format!(
+            "--confidence is {confidence}, but it must be between 0 and 1, such as 95%"
+        ));
+    }
     let vol = a
         .values
         .contains_key("vol")
@@ -888,15 +939,15 @@ fn cmd_book(mut a: Args) -> CliResult<String> {
             .ok_or("--vol is required for a book without options")?,
     };
     let risk = book.tail_risk(vol, years, 1.0 - confidence).map_err(say)?;
-    let usual = (1e6 * confidence).round() / 1e4;
     let _ = write!(
         out,
-        "\nValue at risk        {:>10.2}  {usual}% of {days}-day periods lose less than this\n\
-         Expected shortfall   {:>10.2}  the average loss in the others\n\
-         The spot is assumed to move at random with {:.1}% volatility. Real markets fall hard more often.\n",
-        risk.value_at_risk,
-        risk.expected_shortfall,
-        100.0 * vol
+        "\nValue at risk        {:>10}  {} of {days}-day periods lose less than this\n\
+         Expected shortfall   {:>10}  the average loss in the others\n\
+         The spot is assumed to move at random with {} volatility. Real markets fall hard more often.\n",
+        fixed(risk.value_at_risk, 2),
+        typed_percent(confidence),
+        fixed(risk.expected_shortfall, 2),
+        percent(vol, 1)
     );
     Ok(out)
 }
@@ -921,7 +972,7 @@ fn cmd_explain(mut a: Args) -> CliResult<String> {
     let value = before.value().map_err(say)?;
     let vol = |book: &Book| -> CliResult<String> {
         let vol = book.average_vol().map_err(say)?;
-        Ok(vol.map_or("none".into(), |v| format!("{:.1}%", 100.0 * v)))
+        Ok(vol.map_or("none".into(), |v| percent(v, 1)))
     };
     // How much closer the first option has come to its expiry.
     let expiry = |book: &Book| {
@@ -955,7 +1006,11 @@ fn cmd_explain(mut a: Args) -> CliResult<String> {
         (
             "  rho",
             p.rho,
-            format!("rate {}% to {}%", 100.0 * m.rate, 100.0 * later.rate),
+            format!(
+                "rate {} to {}",
+                typed_percent(m.rate),
+                typed_percent(later.rate)
+            ),
         ),
         (
             "  vanna, volga, charm",
@@ -968,7 +1023,7 @@ fn cmd_explain(mut a: Args) -> CliResult<String> {
             "what the Greeks leave out".into(),
         ),
     ] {
-        let line = format!("{name:<22}{amount:>12.2}  {cause}");
+        let line = format!("{name:<22}{:>12}  {cause}", fixed(amount, 2));
         let _ = writeln!(out, "{}", line.trim_end());
     }
     Ok(out)

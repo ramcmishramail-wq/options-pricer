@@ -85,11 +85,13 @@ pub fn price(m: &Market, o: &Vanilla) -> Result<f64> {
 pub(crate) fn price_unchecked(m: &Market, o: &Vanilla) -> f64 {
     let s = o.kind.sign();
     let t = terms(m, o);
+    // Both have the sign, so that a worthless put costs 0 and not -0.
+    let spot = s * m.spot * t.dividend_discount;
+    let strike = s * o.strike * t.discount;
     if t.sd <= 0.0 {
-        return (s * (m.spot * t.dividend_discount - o.strike * t.discount)).max(0.0);
+        return (spot - strike).max(0.0);
     }
-    s * (m.spot * t.dividend_discount * norm_cdf(s * t.d1)
-        - o.strike * t.discount * norm_cdf(s * t.d2))
+    spot * norm_cdf(s * t.d1) - strike * norm_cdf(s * t.d2)
 }
 
 /// All Greeks of a European option. Volatility and expiry must be above zero.

@@ -17,6 +17,13 @@ fn ok(line: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// Writes a file for one test and returns its path.
+fn temporary(name: &str, text: &str) -> String {
+    let path = std::env::temp_dir().join(format!("optpricer-{}-{name}", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
 fn fails(line: &str, expected: &str) {
     let out = run(line);
     assert!(!out.status.success(), "`{line}` should fail");
@@ -106,17 +113,12 @@ fn rates_are_read_from_the_quotes() {
 
     // An old price, and a list without pairs.
     let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
-    let write = |name: &str, text: String| {
-        let path = std::env::temp_dir().join(format!("optpricer-{}-{name}", std::process::id()));
-        std::fs::write(&path, text).unwrap();
-        path.to_str().unwrap().to_string()
-    };
-    let old = write(
+    let old = temporary(
         "old.csv",
-        sample.replace("put,95,0.5,3.38", "put,95,0.5,3.98"),
+        &sample.replace("put,95,0.5,3.38", "put,95,0.5,3.98"),
     );
     let calls: Vec<&str> = sample.lines().filter(|l| !l.starts_with("put")).collect();
-    let calls = write("calls.csv", calls.join("\n"));
+    let calls = temporary("calls.csv", &calls.join("\n"));
     let out = ok(&format!("parity --file {old} --spot 100"));
     let warning = "The call and put at 95 for expiry 0.500 are 0.59 out of line";
     assert!(out.contains(warning), "{out}");
@@ -163,6 +165,41 @@ fn a_book_is_valued_and_its_change_explained() {
 }
 
 #[test]
+fn numbers_are_easy_to_read() {
+    // 0.07 * 100 is 7.000000000000001 in binary arithmetic.
+    let file = "data/sample_book.csv";
+    let out = ok(&format!(
+        "explain --file {file} --later-file {file} --spot 100 --later-spot 100 \
+         --rate 7% --later-rate 7.25%"
+    ));
+    assert!(out.contains("rate 7% to 7.25%"), "{out}");
+
+    // A book of two options needs cents, and one of thousands does not.
+    let header = "type,style,strike,expiry,quantity,price";
+    let small = format!("{header}\ncall,european,100,91d,1,4.5\ncall,european,105,91d,-1,2.6");
+    let small = temporary("small.csv", &small);
+    let out = ok(&format!("book --file {small} --spot 100"));
+    assert!(out.contains("x1.00     -1.85     -1.39"), "{out}");
+    let out = ok(&format!("book --file {file} --spot 100"));
+    assert!(out.contains("x1.00    -"), "{out}");
+    std::fs::remove_file(small).unwrap();
+
+    // Nothing to win or lose, and then a certain gain.
+    let out = ok("strategy --name butterfly --strikes 10,20,30 --spot 1000 --vol 5% --expiry 0.1");
+    assert!(out.contains("Max loss      0.0000\n"), "{out}");
+    assert!(!out.contains("-0.0"), "{out}");
+    let out = ok(
+        "strategy --name iron-condor --strikes 80,90,110,120 --spot 200 --vol 5% --rate -20% --expiry 1",
+    );
+    assert!(out.contains("Break-even    none\n"), "{out}");
+
+    // The simulation has too few dates to exercise on, if it exercises at all.
+    let call = "compare --style american --spot 100 --strike 100 --vol 20% --expiry 1";
+    assert!(!ok(call).contains("a little lower"));
+    assert!(ok(&format!("{call} --dividend 8%")).contains("a little lower"));
+}
+
+#[test]
 fn mistakes_are_explained() {
     fails("frobnicate", "unknown command");
     fails("price --spot 100", "--vol is required");
@@ -183,4 +220,7 @@ fn mistakes_are_explained() {
         "no closed form",
     );
     fails("smile --spot 100 --file nowhere.csv", "nowhere.csv");
+    let book = "book --spot 100 --file data/sample_book.csv";
+    fails(&format!("{book} --days 0"), "--days is 0");
+    fails(&format!("{book} --confidence 95"), "such as 95%");
 }

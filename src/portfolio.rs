@@ -351,13 +351,17 @@ impl Book {
                 _ if a.quantity != b.quantity => return Err(different(i)),
                 (Holding::Share, Holding::Share) => (0.0, 0.0),
                 (
-                    Holding::Option { contract, vol, .. },
+                    Holding::Option {
+                        contract,
+                        style,
+                        vol,
+                    },
                     Holding::Option {
                         contract: c,
+                        style: s,
                         vol: v,
-                        ..
                     },
-                ) if (c.kind, c.strike) == (contract.kind, contract.strike) => {
+                ) if (c.kind, c.strike, s) == (contract.kind, contract.strike, style) => {
                     (v - vol, contract.expiry - c.expiry)
                 }
                 _ => return Err(different(i)),

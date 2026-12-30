@@ -357,13 +357,14 @@ function centre() {
 
 // ---------------------------------------------------------------- Words and numbers
 
-const decimals = (value, digits) =>
-  value
-    .toLocaleString(undefined, {
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits,
-    })
-    .replace("-", "\u2212");
+function decimals(value, digits) {
+  // Rounding first, and adding 0, avoids a minus sign in front of 0.00.
+  const text = (Number(value.toFixed(digits)) + 0).toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+  return text.replace("-", "\u2212");
+}
 
 /** Two decimals, or two significant digits for a small amount. */
 function money(value) {
@@ -556,7 +557,7 @@ function showOption() {
       `The buyer gains if the share price ends ${put ? "below" : "above"} this`,
     ],
     ["Delta", precise(delta), `${change(delta)} if the share price rises by 1`],
-    ["Gamma", precise(gamma), "How much delta rises if the share price rises by 1"],
+    ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
     ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
     ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
     ["Rho", precise(rho / 100), `${change(rho / 100)} if interest rates rise by 1 point`],
@@ -725,7 +726,7 @@ function showStrategy() {
     ["Largest loss", limit(worst), "On the last day"],
     ["Chance of profit", percent(chance, 0), "If the assumptions below hold"],
     ["Delta", precise(delta), `${change(delta)} if the share price rises by 1`],
-    ["Gamma", precise(gamma), "How much delta changes if the share price rises by 1"],
+    ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
     ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
     ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
   ]);
@@ -815,7 +816,7 @@ function showPortfolio() {
       "The average of the worst one in a hundred",
     ],
     ["Delta", amount(delta), `${change(delta)} if the share price rises by 1${trade}`],
-    ["Gamma", precise(gamma), "How much delta changes if the share price rises by 1"],
+    ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
     ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
     ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
   ]);
@@ -850,7 +851,7 @@ function showPortfolio() {
         { "aria-current": name === "Total" ? "true" : null },
         element("span", {}, name),
         element("i", { style, class: part < 0 ? "loss" : "gain" }),
-        element("span", {}, amount(part)),
+        element("span", {}, decimals(part, digits)),
       );
     }),
   );
@@ -1340,10 +1341,18 @@ async function showMethods(run) {
     c.rate,
     c.dividend,
   ];
+  const [exact] = pricer.quote(...inputs);
   const results = [];
   for (const method of METHODS.keys()) {
     const start = performance.now();
-    let [value, error] = pricer.price_by(method, ...inputs);
+    let answer;
+    try {
+      answer = pricer.price_by(method, ...inputs);
+    } catch (error) {
+      // The other methods can still have a price.
+      results.push({ method, problem: refusal(error) });
+      continue;
+    }
     // Browsers round their clocks, some to 100 ms, so repeat the quick ones.
     let times = 1;
     while (times < 1000 && performance.now() - start < 4) {
@@ -1351,26 +1360,36 @@ async function showMethods(run) {
       times++;
     }
     const time = (performance.now() - start) / times;
-    results.push({ method, value, error, time });
+    results.push({ method, value: answer[0], error: answer[1], time });
     if (!(await pause(run))) return;
   }
 
-  const values = results.map((r) => r.value);
+  const priced = results.filter((r) => !r.problem);
+  const simulated = results.at(-1);
+  const values = priced.map((r) => r.value);
   const spread = Math.max(...values) - Math.min(...values);
   headline(
-    `Five methods agree to within ${money(spread)}`,
+    `${["", "", "Two", "Three", "Four", "Five"][priced.length]} methods agree to within ${money(spread)}`,
     `The same ${c.style} ${c.kind}, priced independently each time. The times are from your device.`,
   );
-  const middle = values[0];
   const half = Math.max(
     1e-9,
-    ...results.map((r) => 1.1 * (Math.abs(r.value - middle) + 2 * r.error)),
+    ...priced.map((r) => 1.1 * (Math.abs(r.value - exact) + 2 * r.error)),
   );
-  const at = (value) => 50 + (48 * (value - middle)) / half;
+  const at = (value) => 50 + (48 * (value - exact)) / half;
   const digits = Math.max(2, Math.min(8, Math.ceil(1 - Math.log10(spread || 1e-6))));
   $("chart-methods").replaceChildren(
-    ...results.map(({ method, value, error, time }) => {
+    ...results.map(({ method, value, error, time, problem }) => {
       const [name, detail] = METHODS[method][c.american ? 1 : 0];
+      if (problem) {
+        return element(
+          "li",
+          {},
+          element("b", {}, name),
+          element("span", { class: "price" }, "no price"),
+          element("small", {}, sentence(problem)),
+        );
+      }
       const range = `left:${at(value - 1.96 * error)}%;width:${(48 * 3.92 * error) / half}%`;
       return element(
         "li",
@@ -1390,7 +1409,7 @@ async function showMethods(run) {
   );
   $("methods-note").textContent =
     `Each line covers a price range of ${money((2 * half) / 0.96)}. The shaded bar is the 95% range of the simulation’s random error.` +
-    (c.american
+    (c.american && exact - simulated.value > Math.max(simulated.error, 1e-6 * exact)
       ? " With only 50 dates to exercise on, the simulation sits a little low."
       : "");
   showConvergence(inputs);
@@ -1402,10 +1421,9 @@ function showConvergence(inputs) {
   const prices = rows(rest, 3).map(([n, crr, lr]) => [n, crr, n % 2 ? lr : NaN]);
   const line = (i) =>
     prices.map((row) => [row[0], row[i]]).filter(([, v]) => Number.isFinite(v));
-  const off = Math.max(
-    ...[...line(1), ...line(2)].map(([, v]) => Math.abs(v - accurate)),
-  );
-  const room = 1.15 * (off || 0.01);
+  const errors = [...line(1), ...line(2)].map(([, v]) => Math.abs(v - accurate));
+  $("chart-convergence").hidden = !errors.length;
+  const room = 1.15 * (Math.max(0, ...errors) || 0.01);
   draw($("chart-convergence"), {
     x: { min: 10, max: 120, label: "Steps", format: decimals },
     y: { min: accurate - room, max: accurate + room, format: decimals },
@@ -1523,7 +1541,7 @@ function restore() {
   for (const box of Object.keys(samples)) {
     if (typeof saved[box] === "string") state[box] = saved[box];
   }
-  for (const name of ["position", "cell"]) {
+  for (const name of ["put", "american", "position", "cell"]) {
     if (!$(`${name}-${state[name]}`)) state[name] = DEFAULTS[name];
   }
 }

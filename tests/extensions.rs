@@ -273,6 +273,39 @@ fn surface_needs_enough_strikes() {
 }
 
 #[test]
+fn curves_that_turn_negative_are_refused() {
+    let m = Market::new(100.0, 0.0, 0.0, 0.0);
+    let good = Svi {
+        a: 0.04,
+        b: 0.1,
+        rho: -0.5,
+        m: 0.0,
+        s: 0.1,
+    };
+    let surface = |svi| {
+        let slice = Slice {
+            expiry: 1.0,
+            svi,
+            rmse: 0.0,
+        };
+        Surface::from_slices(&m, vec![slice])
+    };
+    assert!(surface(good).is_ok());
+    for bad in [
+        Svi { a: -0.02, ..good },
+        Svi { b: -0.1, ..good },
+        Svi { rho: -1.5, ..good },
+        Svi {
+            m: f64::INFINITY,
+            ..good
+        },
+        Svi { s: 0.0, ..good },
+    ] {
+        assert!(surface(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn hedging_error_follows_the_square_root_rule() {
     let m = Market::new(100.0, 0.03, 0.0, 0.2);
     let o = Vanilla::call(100.0, 0.25);

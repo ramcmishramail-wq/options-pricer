@@ -3,9 +3,8 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { test } from "node:test";
@@ -239,6 +238,17 @@ test(
       assert.match(after.text, /Enter a number from/);
       assert.equal(after.headline, before.headline);
       await page.act("option", `type("vol", 40)`);
+    });
+
+    await t.test("one method that has no price does not hide the others", async () => {
+      const inputs = `type("vol", 1); type("rate", 50)`;
+      const { headline, text } = await page.act(
+        "methods",
+        `click('nav [href="#methods"]'); ${inputs}`,
+      );
+      assert.match(headline, /^(Three|Four) methods agree/);
+      assert.match(text, /no price\s+The volatility is too low/);
+      await page.act("option", `click('nav [href="#option"]'); type("vol", 40); type("rate", 5)`);
     });
 
     await t.test("the inputs survive a reload", async () => {

@@ -15,7 +15,7 @@ use crate::heston::VolQuote;
 use crate::monte_carlo::{run, McConfig, McResult};
 use crate::optimize::least_squares;
 use crate::rng::Rng;
-use crate::types::{invalid, positive, Market, Result, Vanilla};
+use crate::types::{finite, invalid, non_negative, positive, Market, Result, Vanilla};
 
 /// Raw SVI parameters of one expiry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -186,6 +186,8 @@ impl Surface {
         }
         for s in &slices {
             positive("expiry", s.expiry)?;
+            non_negative("b", s.svi.b)?;
+            finite("m", s.svi.m)?;
             positive("s", s.svi.s)?;
             let lowest = s.svi.a + s.svi.b * s.svi.s * (1.0 - s.svi.rho * s.svi.rho).sqrt();
             positive("smallest total variance", lowest)?;
