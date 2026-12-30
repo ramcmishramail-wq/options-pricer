@@ -683,24 +683,13 @@ fn degenerate_and_invalid_inputs() {
 }
 
 #[test]
-fn chain_files_are_checked() {
-    use options_pricer::chain::{implied_vols, parse_csv};
-    let good = "# note\nType, Strike, Expiry, Price\n\ncall,100,1,8\nP,100,1,150\n";
-    let quotes = parse_csv(good).unwrap();
-    assert_eq!(quotes.len(), 2);
-    let vols = implied_vols(&Market::new(100.0, 0.0, 0.0, 0.0), &quotes);
-    // The second quote costs more than its strike, so only it fails.
+fn a_price_that_no_volatility_explains_fails_alone() {
+    use options_pricer::{chain, table};
+    // The second option costs more than its strike.
+    let text = "# note\nType, Strike, Expiry, Price\n\ncall,100,1,8\nP,100,1,150\n";
+    let quotes = table::read(text, None).unwrap().quotes;
+    let vols = chain::implied_vols(&Market::new(100.0, 0.0, 0.0, 0.0), &quotes);
     assert!(vols[0].is_ok() && vols[1].is_err());
-
-    for (text, line) in [
-        ("", 1),
-        ("strike,price\n", 1),
-        ("type,strike,expiry,price\ncall,100,1\n", 2),
-        ("type,strike,expiry,price\ncall,100,1,8\nswap,100,1,8\n", 3),
-        ("type,strike,expiry,price\ncall,100,1,zero\n", 2),
-    ] {
-        assert_eq!(parse_csv(text).unwrap_err().line, line, "{text:?}");
-    }
 }
 
 #[test]

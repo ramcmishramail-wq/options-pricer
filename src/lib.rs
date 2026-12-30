@@ -16,7 +16,8 @@
 //! | [`strategy`] | multi-leg positions |
 //! | [`surface`] | SVI volatility surface, arbitrage checks, local volatility |
 //! | [`hedging`] | profit and loss of a delta hedge run in discrete steps |
-//! | [`chain`] | quotes from CSV to volatilities, without the old and wrong ones |
+//! | [`table`] | option prices from CSV files and from the tables of exchanges |
+//! | [`chain`] | volatilities from quotes, without the old and wrong ones |
 //! | [`parity`] | interest rate, dividends and forward prices behind the quotes |
 //! | [`portfolio`] | risk of a whole book, and where its profit came from |
 
@@ -40,6 +41,7 @@ pub mod portfolio;
 pub mod rng;
 pub mod strategy;
 pub mod surface;
+pub mod table;
 pub mod tree;
 mod types;
 

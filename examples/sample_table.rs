@@ -1,0 +1,132 @@
+//! Writes the made-up option table in `data/sample_table.csv`. It has the layout
+//! of the National Stock Exchange of India: calls on the left, puts on the right.
+//!
+//! The prices come from a Heston model with known parameters. Buyers bid a little
+//! less and sellers ask a little more, and the gap between them widens for options
+//! in the money, some of which have no buyer at all. The prices of two options
+//! are old. Nothing in the table is market data.
+//!
+//! ```text
+//! cargo run --release --example sample_table > data/sample_table.csv
+//! ```
+
+use options_pricer::rng::Rng;
+use options_pricer::{heston, HestonParams, Market, OptionKind, Vanilla};
+
+const SPOT: f64 = 24_012.35;
+const EXPIRY: f64 = 30.0 / 365.0;
+
+/// Options whose prices are from a time when the index stood elsewhere.
+const OLD: [(OptionKind, f64, f64); 2] = [
+    (OptionKind::Put, 23_300.0, 23_840.0),
+    (OptionKind::Call, 24_900.0, 24_190.0),
+];
+
+/// A number with this many decimals and commas after the thousands, the lakhs
+/// and the crores, as in 1,23,45,678.
+fn grouped(value: f64, decimals: usize) -> String {
+    let text = format!("{:.decimals$}", value.abs());
+    let (whole, fraction) = text.split_at(text.find('.').unwrap_or(text.len()));
+    let mut out = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        let left = whole.len() - i;
+        if i > 0 && left % 2 == 1 && left > 1 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let text = format!("{sign}{out}{fraction}");
+    if out.contains(',') {
+        format!("\"{text}\"")
+    } else {
+        text
+    }
+}
+
+/// The cells for one option: open interest, its change, volume, volatility, last
+/// price, its change, bid quantity, bid, ask and ask quantity.
+fn cells(option: &Vanilla, rng: &mut Rng) -> options_pricer::Result<Vec<String>> {
+    let old = OLD
+        .iter()
+        .find(|old| (old.0, old.1) == (option.kind, option.strike));
+    let spot = old.map_or(SPOT, |old| old.2);
+    let params = HestonParams {
+        v0: 0.0175,
+        kappa: 3.0,
+        theta: 0.0225,
+        xi: 0.45,
+        rho: -0.6,
+    };
+    let market = |spot| Market::new(spot, 0.065, 0.012, 0.0);
+    let price = heston::price(&market(spot), &params, option)?;
+
+    // How far the option is in the money, in points.
+    let inside = option.kind.sign() * (SPOT - option.strike);
+    let gap = if inside > 0.0 {
+        0.5 + rng.uniform() + inside * 0.05_f64.powf(0.5 + rng.uniform())
+    } else {
+        (0.012 * price * (0.3 + rng.uniform())).max(0.05)
+    };
+    let middle = price + 0.6 * gap * (rng.uniform() - 0.5);
+    let bid = (20.0 * (middle - gap)).floor() / 20.0;
+    let ask = (20.0 * (middle + gap)).ceil() / 20.0;
+
+    // Most trades are in options near the money.
+    let distance = (inside / SPOT / 0.03).abs();
+    let interest = 60_000.0 * (-distance).exp() * (0.4 + rng.uniform());
+    let round = if option.strike % 500.0 == 0.0 {
+        3.0
+    } else {
+        1.0
+    };
+    let traded = 8.0 * interest * (-0.8 * inside.max(0.0) / 300.0).exp();
+    let missed = |chance: f64, rng: &mut Rng| rng.uniform() < chance;
+    let lots = |rng: &mut Rng| grouped(75.0 * (1.0 + (20.0 * rng.uniform()).floor()), 0);
+    let dash = || "-".to_string();
+
+    let mut out = vec![
+        grouped((round * interest).round(), 0),
+        grouped((0.2 * interest * (rng.uniform() - 0.4)).round(), 0),
+    ];
+    if traded < 1.0 {
+        out.extend([dash(), dash(), dash(), dash()]);
+    } else {
+        let moved = 15.0 * rng.normal() * (0.1 + 0.1 * inside.max(0.0) / 300.0);
+        let last = heston::price(&market(spot + moved), &params, option)?;
+        let vol = heston::smile_vol(&market(spot), &params, option)?;
+        let change = option.kind.sign() * -0.3 * last * rng.uniform();
+        out.extend([
+            grouped(traded.round(), 0),
+            grouped(100.0 * vol, 2),
+            grouped((20.0 * last).round() / 20.0, 2),
+            grouped((20.0 * change).round() / 20.0, 2),
+        ]);
+    }
+    if bid <= 0.0 || (inside > 1_000.0 && missed(0.3, rng)) {
+        out.extend([dash(), dash()]);
+    } else {
+        out.extend([lots(rng), grouped(bid, 2)]);
+    }
+    out.extend([grouped(ask, 2), lots(rng)]);
+    Ok(out)
+}
+
+fn main() -> options_pricer::Result<()> {
+    let names = "OI,CHNG IN OI,VOLUME,IV,LTP,CHNG,BID QTY,BID,ASK,ASK QTY,STRIKE,\
+                 BID QTY,BID,ASK,ASK QTY,CHNG,LTP,IV,VOLUME,CHNG IN OI,OI";
+    println!("# Made-up quotes from examples/sample_table.rs: index at 24012.35, 30 days left");
+    println!("CALLS,,PUTS");
+    println!(",{names},");
+    let mut rng = Rng::new(2027);
+    for strike in (22_000..=26_000).step_by(100) {
+        let strike = f64::from(strike);
+        let calls = cells(&Vanilla::call(strike, EXPIRY), &mut rng)?;
+        // The bid stays left of the ask, but everything else is mirrored.
+        let puts = cells(&Vanilla::put(strike, EXPIRY), &mut rng)?;
+        let mirrored = [6, 7, 8, 9, 5, 4, 3, 2, 1, 0].map(|i| puts[i].as_str());
+        let strike = grouped(strike, 2);
+        println!(",{},{strike},{},", calls.join(","), mirrored.join(","));
+    }
+    Ok(())
+}

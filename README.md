@@ -21,6 +21,7 @@ It also has:
 - **Implied volatility:** for European and American options. Quotes that no volatility can explain are refused with the allowed range.
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
 - **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility. Quotes that are old or wrong are found and left out.
+- **Option tables:** reads the table that an exchange shows, with calls left and puts right of the strike, or a plain list of prices.
 - **Interest and dividends from quotes:** the rates and forward prices that calls and puts agree on. Prices that are out of line with the rest are pointed out.
 - **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
 - **Hedging simulator:** the profit and loss of a delta hedge that is adjusted only now and then, with trading costs and a volatility you did not expect.
@@ -189,7 +190,34 @@ expiry  pairs     forward     rate  dividend    error
 all                          4.00%     1.00%    0.01%
 ```
 
-This works for European options. `smile` and `surface` do it on their own unless you give the rates.
+This works for European options. `smile` and `surface` do it on their own for whichever of the two you leave out.
+
+## Option tables from an exchange
+
+The same three commands read the table on [NSE's option chain page](https://www.nseindia.com/option-chain) and others with that layout. Download it or copy it into a file, and say how long the options have left:
+
+```console
+$ optpricer surface --file data/sample_table.csv --spot 24012.35 --expiry 30d
+Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
+Rate 5.06% and dividend yield -0.26%, give or take 1.08%, read from the calls and puts
+
+ expiry  quotes         a        b      rho        m        s   vol error
+  0.082      41   0.00093   0.0060  -0.9008   0.0363   0.0254      0.020%
+
+The curves follow 41 of the 77 quotes. Another 34 are in the money and say less about volatility.
+The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.24% volatility, and the curve says 14.62%.
+The call 24900 for expiry 0.082 looks old or wrong: 115.125 means 13.83% volatility, and the curve says 11.61%.
+
+Implied / local volatility
+ expiry        22811.73        23412.04        24012.35        24612.66        25212.97
+  0.082 15.56% / 18.59% 14.40% / 16.03% 13.21% / 13.43% 12.06% / 10.98% 11.28% / 10.07%
+
+No static arbitrage within 3 standard deviations.
+```
+
+Real tables are messier than a textbook. Options that nobody bids for have no usable price, buyers and sellers of others are hundreds of points apart, and some prices are hours old. So the price halfway between bid and ask counts for less the further the two are apart. At each strike the curve follows the option that is out of the money, and prices far off the curve through the others are left out. [How this is done](docs/methods.md#volatility-surface), and how much it helps, is in the guide.
+
+The table in [`data/sample_table.csv`](data/sample_table.csv) is made up by [`examples/sample_table.rs`](examples/sample_table.rs). Two of its prices are old on purpose, and the command found both.
 
 ## Hedging in practice
 
@@ -214,6 +242,7 @@ cargo test
 
 - Interest rates are constant. Volatility is too, except in the Heston and local-volatility models.
 - Dated cash dividends work only with the finite-difference solver. The other methods take a continuous yield.
+- The reader for exchange tables follows the one on NSE's website in December 2026, but no downloaded file has been tried yet. It takes one expiry at a time.
 - A book holds options on one underlying. Its value at risk assumes normally distributed returns, which have fewer large moves than real ones.
 - Closed-form barriers assume the barrier is watched continuously. A barrier checked once a day is worth a little more for a knock-out and less for a knock-in.
 - The simulated American price allows exercise only on the simulated dates (50 by default), so it sits slightly below the tree and the grid.

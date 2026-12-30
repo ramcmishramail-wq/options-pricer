@@ -3,7 +3,7 @@
 
 use crate::american::{self, American};
 use crate::black_scholes::{self, Greeks};
-use crate::csv;
+use crate::csv::Sheet;
 use crate::implied_vol;
 use crate::math::norm_pdf;
 use crate::types::{invalid, positive, Market, Result, Style, Vanilla};
@@ -403,7 +403,8 @@ pub struct Entry {
     pub price: f64,
 }
 
-/// Reads a file with the columns `type,style,strike,expiry,quantity,price`.
+/// Reads a file with the columns `type,style,strike,expiry,quantity,price`, in
+/// any order. Tabs or semicolons can stand in place of the commas.
 ///
 /// The type is `call`, `put` or `share`, and a line for shares leaves
 /// everything but the quantity empty. The style is `american` or `european`.
@@ -411,31 +412,33 @@ pub struct Entry {
 /// lines starting with `#` are skipped.
 pub fn parse_csv(text: &str) -> std::result::Result<Vec<Entry>, ParseError> {
     let columns = ["type", "style", "strike", "expiry", "quantity", "price"];
-    csv::rows(text, &columns)?
+    let (sheet, [kind, style, strike, expiry, quantity, price]) = Sheet::exact(text, columns)?;
+    sheet
+        .rows
         .iter()
         .map(|row| {
-            let quantity = row.number("quantity")?;
-            if row.text("type").eq_ignore_ascii_case("share") {
+            let quantity = row.number(quantity)?;
+            if row.text(kind).eq_ignore_ascii_case("share") {
                 return Ok(Entry {
                     quantity,
                     option: None,
                     price: 0.0,
                 });
             }
-            let style = match row.text("style").to_ascii_lowercase().as_str() {
+            let style = match row.text(style).to_ascii_lowercase().as_str() {
                 "american" => Style::American,
                 "european" => Style::European,
                 other => return row.fail(format!("`{other}` is not american or european")),
             };
             let contract = Vanilla {
-                kind: row.kind()?,
-                strike: row.positive("strike")?,
-                expiry: row.expiry()?,
+                kind: row.kind(kind)?,
+                strike: row.positive(strike)?,
+                expiry: row.expiry(expiry)?,
             };
             Ok(Entry {
                 quantity,
                 option: Some((contract, style)),
-                price: row.positive("price")?,
+                price: row.positive(price)?,
             })
         })
         .collect()

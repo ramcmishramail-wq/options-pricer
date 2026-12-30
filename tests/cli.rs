@@ -105,11 +105,16 @@ fn rates_are_read_from_the_quotes() {
     assert!(out.contains("all                          4.00%     1.00%"));
     assert!(!out.contains("out of line"), "{out}");
     // The surface is as good as the same whether the rates are given or found.
-    let note = "Rate 4.00% and dividend yield 1.00%, read from the calls and puts\n\n";
-    let found = ok(&format!("surface {file}"));
-    let given = ok(&format!("surface {file} --rate 4% --dividend 1%"));
-    assert!(found.starts_with(note), "{found}");
-    assert!(found.contains("20.85% / 21.20%") && given.contains("20.85% / 21.20%"));
+    for (given, note) in [
+        ("", "Rate 4.00% and dividend yield 1.00%, give or take 0.01%, read from the calls and puts\n\n"),
+        ("--rate 4%", "Dividend yield 1.00%, read from the calls and puts\n\n"),
+        ("--dividend 1%", "Rate 4.00%, read from the calls and puts\n\n"),
+        ("--rate 4% --dividend 1%", " expiry  quotes"),
+    ] {
+        let out = ok(&format!("surface {file} {given}"));
+        assert!(out.starts_with(note), "{out}");
+        assert!(out.contains("20.85% / 21.20%"), "{out}");
+    }
 
     // An old price, an impossible one, and a list without pairs.
     let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
@@ -152,6 +157,50 @@ fn rates_are_read_from_the_quotes() {
     for path in [old, calls] {
         std::fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn an_exchange_table_needs_only_its_expiry() {
+    let file = "--file data/sample_table.csv --spot 24012.35";
+    let out = ok(&format!("surface {file} --expiry 30d"));
+    for expected in [
+        "Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.",
+        "The put 23300 for expiry 0.082 looks old or wrong: 146.45 means",
+        "The call 24900 for expiry 0.082 looks old or wrong: 115.125 means",
+        "No static arbitrage",
+    ] {
+        assert!(out.contains(expected), "no `{expected}` in {out}");
+    }
+    assert_eq!(out.matches("looks old or wrong").count(), 2, "{out}");
+
+    // The index is at 24012.35, the rate 6.5% and the dividend yield 1.2%.
+    let out = ok(&format!("parity {file} --expiry 30d"));
+    let line = out.lines().find(|l| l.contains("0.082     36")).unwrap();
+    let forward: f64 = line.split_whitespace().nth(2).unwrap().parse().unwrap();
+    let truth = 24012.35 * (0.053_f64 * 30.0 / 365.0).exp();
+    assert!((forward - truth).abs() < 0.5, "{forward} is not {truth}");
+
+    let out = ok(&format!("smile {file} --expiry 30d"));
+    assert!(out.contains("One expiry alone says little"), "{out}");
+    fails(&format!("surface {file}"), "Add the time left");
+    fails(&format!("surface {file} --expiry -30d"), "above zero");
+    fails(
+        "surface --file data/sample_chain.csv --spot 100 --expiry 30d",
+        "already says when each option expires",
+    );
+    // After trading hours only the last trades are left.
+    let table = std::fs::read_to_string("data/sample_table.csv").unwrap();
+    let closed: Vec<String> = table
+        .lines()
+        .map(|l| l.replace(",BID,", ",OLD BID,"))
+        .collect();
+    let closed = temporary("closed.csv", &closed.join("\n"));
+    let out = ok(&format!(
+        "surface --file {closed} --spot 24012.35 --expiry 30d"
+    ));
+    let note = "Prices are the last trades, so some may be old.\n";
+    assert!(out.starts_with(note), "{out}");
+    std::fs::remove_file(closed).unwrap();
 }
 
 #[test]

@@ -6,10 +6,12 @@ use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::chain::{self, Verdict};
 use options_pricer::finite_difference::{self, CashDividend, Grid};
 use options_pricer::hedging::{self, HedgePlan};
+use options_pricer::heston::VolQuote;
 use options_pricer::parity::Parity;
 use options_pricer::portfolio::{self, Book, Change, Entry, Holding};
 use options_pricer::strategy::{Instrument, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
+use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
     asian, black_scholes, heston, implied_vol, monte_carlo, Greeks, HestonParams, Market, McConfig,
@@ -49,11 +51,14 @@ COMMANDS
   explain   Why a book gained or lost between two moments
                                         --file <before> --later-file <after>
                                         --later-spot <spot> [--later-rate <rate>]
-  parity    Interest rate, dividend yield and forward prices behind a CSV of
-            European calls and puts     --file <type,strike,expiry,price>
-  surface   Volatility surface from the same CSV, with arbitrage checks
+  parity    Interest rate, dividend yield and forward prices behind the prices
+            of European calls and puts  --file <type,strike,expiry,price>
+  surface   Volatility surface from the same file, with arbitrage checks
   smile     Volatility of each quote in it, with a Heston fit
-            Without --rate and --dividend, these two read both from the quotes
+            If --rate or --dividend is missing, these two read it from the
+            quotes. The file can also be the option table of an exchange, with
+            the calls left of the strike and the puts right of it. Then say when
+            they expire                 --file <table> --expiry 30d
 
 MARKET AND CONTRACT
   --spot 100      Price of the underlying
@@ -598,17 +603,48 @@ fn read_file(path: &str) -> CliResult<String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
-fn read_quotes(path: &str) -> CliResult<Vec<chain::Quote>> {
-    chain::parse_csv(&read_file(path)?).map_err(|e| format!("{path}: {e}"))
+/// Reads the file with the option prices, once all other options are taken. Also
+/// gives a line on where the prices come from, unless it goes without saying.
+fn read_quotes(mut a: Args) -> CliResult<(Vec<chain::Quote>, String)> {
+    let path = a.required("file")?;
+    let expiry = match a.values.contains_key("expiry") {
+        true => Some(a.expiry()?),
+        false => None,
+    };
+    a.finish()?;
+    if expiry.is_some_and(|years| years <= 0.0) {
+        return Err("--expiry must be above zero".into());
+    }
+    let text = read_file(&path)?;
+    let explain = |e| format!("{path}: {e}");
+    if expiry.is_none() && !table::has_expiries(&text).map_err(explain)? {
+        return Err(format!(
+            "{path} does not say when its options expire. Add the time left, such as --expiry 30d"
+        ));
+    }
+    let table = table::read(&text, expiry).map_err(explain)?;
+    let (source, missing) = match table.source {
+        Source::Price => ("", "price"),
+        Source::BidAsk => ("Prices are halfway between bid and ask. ", "bid or no ask"),
+        Source::LastTrade => ("Prices are the last trades, so some may be old. ", "trade"),
+    };
+    let left_out = match table.unpriced {
+        0 => String::new(),
+        1 => format!("Left out: 1 option with no {missing}."),
+        n => format!("Left out: {n} options with no {missing}."),
+    };
+    let note = format!("{source}{left_out}");
+    let end = if note.is_empty() { "" } else { "\n" };
+    Ok((table.quotes, format!("{}{end}", note.trim_end())))
 }
 
 fn cmd_parity(mut a: Args) -> CliResult<String> {
     let spot = a.number("spot")?;
-    let path = a.required("file")?;
-    a.finish()?;
-    let found = Parity::fit(spot, &read_quotes(&path)?).map_err(say)?;
+    let (quotes, note) = read_quotes(a)?;
+    let found = Parity::fit(spot, &quotes).map_err(say)?;
+    let gap = if note.is_empty() { "" } else { "\n" };
     let mut out = format!(
-        "{:>6}{:>7}{:>12}{:>9}{:>10}{:>9}\n",
+        "{note}{gap}{:>6}{:>7}{:>12}{:>9}{:>10}{:>9}\n",
         "expiry", "pairs", "forward", "rate", "dividend", "error"
     );
     let error = |e: Option<f64>| e.map_or("?".into(), |e| percent(e, 2));
@@ -649,29 +685,47 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
-/// The quotes and their market, and a line that says where the rate and the
-/// dividend yield came from if they were not given.
+/// The quotes and their market, and notes on where the prices, the rate and the
+/// dividend yield came from.
 fn read_chain(mut a: Args) -> CliResult<(Market, Vec<chain::Quote>, String)> {
-    let given = ["rate", "dividend"]
-        .iter()
-        .any(|&name| a.values.contains_key(name));
+    let given = |name| a.values.contains_key(name);
+    let (rate_given, dividend_given) = (given("rate"), given("dividend"));
     let mut m = a.market()?;
-    let path = a.required("file")?;
-    a.finish()?;
-    let quotes = read_quotes(&path)?;
-    let mut note = String::new();
-    if !given {
-        note = match Parity::fit(m.spot, &quotes) {
+    let (quotes, mut note) = read_quotes(a)?;
+    let missing = match (rate_given, dividend_given) {
+        (true, true) => "",
+        (true, false) => "Dividend yield",
+        (false, true) => "Rate",
+        (false, false) => "Rate and dividend yield",
+    };
+    if !missing.is_empty() {
+        let found = Parity::fit(m.spot, &quotes);
+        note += &match found {
+            Err(e) => format!("{missing} taken as 0: {e}\n"),
             Ok(found) => {
-                (m.rate, m.dividend) = (found.rate, found.dividend);
-                format!(
-                    "Rate {} and dividend yield {}, read from the calls and puts\n\n",
-                    percent(m.rate, 2),
-                    percent(m.dividend, 2)
-                )
+                // The forward price says more about the difference between the
+                // two rates than about either.
+                let difference = found.rate - found.dividend;
+                let values = if rate_given {
+                    m.dividend = m.rate - difference;
+                    format!("Dividend yield {}", percent(m.dividend, 2))
+                } else if dividend_given {
+                    m.rate = m.dividend + difference;
+                    format!("Rate {}", percent(m.rate, 2))
+                } else {
+                    (m.rate, m.dividend) = (found.rate, found.dividend);
+                    let (rate, dividend) = (percent(m.rate, 2), percent(m.dividend, 2));
+                    let error = found.error.map_or(String::new(), |error| {
+                        format!(", give or take {}", percent(error, 2))
+                    });
+                    format!("Rate {rate} and dividend yield {dividend}{error}")
+                };
+                format!("{values}, read from the calls and puts\n")
             }
-            Err(e) => format!("Rate and dividend yield taken as 0: {e}\n\n"),
         };
+    }
+    if !note.is_empty() {
+        note.push('\n');
     }
     Ok((m, quotes, note))
 }
@@ -713,7 +767,7 @@ fn cmd_surface(a: Args) -> CliResult<String> {
         used.len(),
         quotes.len()
     );
-    let spare = |v: &&Verdict| matches!(v, Verdict::Spare(_));
+    let spare = |v: &&Verdict| matches!(v, Verdict::Spare(_) | Verdict::Vague);
     match verdicts.iter().filter(spare).count() {
         0 => out.push('\n'),
         n => {
@@ -745,7 +799,13 @@ fn cmd_surface(a: Args) -> CliResult<String> {
     }
 
     let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
-    let strikes = [0.8, 0.9, 1.0, 1.1, 1.2].map(|r| r * m.spot);
+    // A round step that stays within the strikes that the curves follow.
+    let reach = |q: &VolQuote| (q.strike / m.spot - 1.0).abs();
+    let reach = used.iter().map(reach).fold(0.0, f64::max);
+    let steps = [0.1, 0.05, 0.025, 0.01, 0.005];
+    let fits = |step: &f64| 2.0 * step <= reach + 1e-9;
+    let step = steps.into_iter().find(fits).unwrap_or(0.0025);
+    let strikes = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|n| m.spot * (1.0 + n * step));
     for k in strikes {
         let _ = write!(out, "{k:>16.2}");
     }
@@ -802,21 +862,19 @@ fn cmd_smile(a: Args) -> CliResult<String> {
             q.option.expiry,
             q.price
         );
-        let Some(v) = verdict.vol() else {
-            out += "  not used: no volatility explains it\n";
-            continue;
+        let remark = match verdict {
+            Verdict::Used(_) => "",
+            Verdict::Odd(_) => "  not used: looks old or wrong",
+            Verdict::Spare(_) | Verdict::Vague => "  not used: in the money",
+            Verdict::Impossible(_) => "  not used: no volatility explains it",
         };
+        let vol = verdict.vol().map_or("-".into(), |v| percent(v.vol, 2));
         let model = fit
             .as_ref()
             .ok()
             .and_then(|f| heston::smile_vol(&m, &f.params, &q.option).ok())
             .map_or("-".into(), |v| percent(v, 2));
-        let remark = match verdict {
-            Verdict::Odd(_) => "  not used: looks old or wrong",
-            Verdict::Spare(_) => "  not used: in the money",
-            _ => "",
-        };
-        let _ = writeln!(out, "{:>10}{model:>10}{remark}", percent(v.vol, 2));
+        let _ = writeln!(out, "{vol:>10}{model:>10}{remark}");
     }
     match fit {
         Ok(f) => {
@@ -831,6 +889,9 @@ fn cmd_smile(a: Args) -> CliResult<String> {
                 "Typical error: {:.3} volatility points",
                 100.0 * f.rmse
             );
+            if used.iter().all(|q| q.expiry == used[0].expiry) {
+                out += "One expiry alone says little about kappa and theta.\n";
+            }
         }
         Err(e) => {
             let _ = writeln!(out, "\nNo Heston fit: {e}");

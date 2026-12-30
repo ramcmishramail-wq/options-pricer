@@ -103,6 +103,31 @@ fn the_error_says_how_far_to_trust_the_rate() {
     assert!(forward < 0.02, "{forward}");
 }
 
+/// Buyers and sellers are far apart for options in the money, and the middle of
+/// their prices can be far from the truth.
+#[test]
+fn vague_prices_count_little() {
+    let mut quotes = chain(100.0, 0.04, 0.01, 0.25, &STRIKES);
+    let mut rng = Rng::new(3);
+    for q in &mut quotes {
+        let inside = q.option.kind.sign() * (100.0 - q.option.strike);
+        q.error = 0.005 + 0.1 * inside.max(0.0);
+        q.price += q.error * (2.0 * rng.uniform() - 1.0);
+    }
+    let error = |quotes: &[Quote]| {
+        let found = &Parity::fit(100.0, quotes).unwrap().expiries[0];
+        assert!(found.pairs.iter().all(|p| !p.suspect), "{found:?}");
+        (found.price - 100.0 * (0.03_f64 * 0.25).exp()).abs()
+    };
+    let careful = error(&quotes);
+    for q in &mut quotes {
+        q.error = 0.0;
+    }
+    let careless = error(&quotes);
+    assert!(careful < 0.02, "{careful}");
+    assert!(careless > 5.0 * careful, "{careless} and {careful}");
+}
+
 #[test]
 fn two_pairs_are_enough_but_say_nothing_about_the_error() {
     let mut quotes = chain(50.0, 0.07, 0.0, 1.0, &[45.0, 55.0]);
@@ -143,6 +168,9 @@ fn useless_quotes_are_refused() {
     let mut broken = good.clone();
     broken[3].price = f64::NAN;
     assert_eq!(refusal(100.0, &broken), "price");
+    let mut broken = good.clone();
+    broken[3].error = -1.0;
+    assert_eq!(refusal(100.0, &broken), "error of a price");
     // Puts and calls mixed up: the call now costs more at higher strikes.
     let mut swapped = good;
     for pair in swapped.chunks_mut(2) {

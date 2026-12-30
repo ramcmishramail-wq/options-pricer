@@ -7,7 +7,7 @@
 use options_pricer::american::American;
 use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::tree::{self, TreeKind};
-use options_pricer::{black_scholes, chain, heston, Market, McConfig, Style, Vanilla};
+use options_pricer::{black_scholes, chain, heston, table, Market, McConfig, Style, Vanilla};
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
@@ -198,7 +198,7 @@ fn exercise_boundary() -> Result<(), Box<dyn Error>> {
 
 fn smile() -> Result<(), Box<dyn Error>> {
     let m = Market::new(100.0, 0.04, 0.01, 0.0);
-    let quotes = chain::parse_csv(&fs::read_to_string("data/sample_chain.csv")?)?;
+    let quotes = table::read(&fs::read_to_string("data/sample_chain.csv")?, None)?.quotes;
     let vols = chain::implied_vols(&m, &quotes)
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;

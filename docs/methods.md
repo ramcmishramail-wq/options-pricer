@@ -131,6 +131,14 @@ Over the strikes of one expiry this is a straight line. Its slope gives $r$, it 
 
 **Wrong prices.** Real lists contain prices that are hours old, and one of them can tilt a least-squares line. So the library starts with the middle one of the slopes between every two strikes (Theil and Sen), which up to a quarter or so of wrong prices cannot move far. It takes seven in ten distances from that line as ordinary. A pair four times as far off as the largest of these is reported and left out, unless rounding to the price step could explain it. The final line is a least-squares fit to the rest.
 
+**Vague prices.** Deep in the money, buyers and sellers can be hundreds of points apart, and the price halfway between them may be far from the truth. If the two prices of a pair can be off by $e_C$ and $e_P$, half of each gap, the pair counts with the weight
+
+```math
+\frac{1}{1 + (e_C^2 + e_P^2)/b^2},
+```
+
+where $b$ is a ten-thousandth of the spot, or the price step if that is larger. Weights apply both to the middle slope and to the final line. In 1,000 simulated tables of an index near 25,000 with 30 days left, this cut the typical error of the forward price from 0.75 to 0.22 points, and that of the interest rate from 0.7 to 0.3 percentage points.
+
 **How sure the answer is.** The forward price is as certain as a single price, or more so. The interest rate is not, because it is the slope of the line divided by the time to expiry. Take a share at 100, nine strikes from 80 to 120, and prices that are off by 0.03. The rate is then uncertain by 0.1 points at one year, but by 1.3 points at one month. The rate for all expiries together is an average that takes this into account.
 
 The dividend yield also absorbs any mistake in the spot, such as a closing price from a different minute. Implied volatilities do not suffer from this, because they depend on the forward price.
@@ -189,6 +197,19 @@ It has straight wings, as theory requires, and five parameters that each do some
 4. Every quote is compared with the curve. Seven in ten distances are taken as ordinary, and a quote more than four times as far off as the largest of these is left out. If the other option at that strike fits, it steps in. The curve is fitted again, and this repeats until the same quotes stay out.
 
 The distance is in volatility, times a weight that falls once a price is vague. If a price can be off by $e$, its volatility can be off by about $u = e/\text{vega}$, and the weight is $h/\sqrt{h^2 + u^2}$ with $h$ a fifth of a point. For $e$ the library takes half the gap between the buying and selling price, or half the step that prices are rounded to if that is all it knows. The same weights apply when the curve or the Heston model is fitted.
+
+An option in the money may even seem to cost less than it would pay at once, because the price halfway between bid and ask is so vague. Such a price is not called wrong. It is only left out.
+
+This is what the choice changes. Each line sums up 400 simulated option tables with bid and ask prices, one in twenty of them old. The numbers are typical errors of the curve in volatility points:
+
+| Time left | Least squares on all quotes | With the steps above |
+|---|---|---|
+| 7 days | 1.26 | 0.01 |
+| 30 days | 0.59 | 0.04 |
+| 91 days | 0.38 | 0.03 |
+| 1 year | 0.13 | 0.01 |
+
+[`tests/chain.rs`](../tests/chain.rs) has a small version of this experiment.
 
 **Butterfly arbitrage** means a negative probability somewhere. It is absent when
 

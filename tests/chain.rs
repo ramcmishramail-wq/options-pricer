@@ -110,6 +110,28 @@ fn calls_alone_are_enough() {
     assert_eq!(used(&verdicts).len(), 10);
 }
 
+/// The middle of two prices that are far apart can be less than the option would
+/// pay at once. That is no mistake, unless the gap is too small to explain it.
+#[test]
+fn a_price_can_be_too_vague_to_say_anything() {
+    let strikes: Vec<f64> = (0..9).map(|i| 80.0 + 5.0 * f64::from(i)).collect();
+    let mut quotes = quotes(&MARKET, &strikes, 0.1, 0.01);
+    let expected = chain::screen(&MARKET, &quotes);
+    // The call 80 pays 20.2 at once, counting interest and dividends.
+    assert_eq!(quotes[0].option, Vanilla::call(80.0, 0.1));
+    quotes[0].price = 19.7;
+    for (error, fine) in [(0.0, false), (0.3, false), (0.6, true)] {
+        quotes[0].error = error;
+        let verdicts = chain::screen(&MARKET, &quotes);
+        match verdicts[0] {
+            Verdict::Vague => assert!(fine, "{error}"),
+            Verdict::Impossible(_) => assert!(!fine, "{error}"),
+            ref other => panic!("{other:?}"),
+        }
+        assert_eq!(verdicts[1..], expected[1..]);
+    }
+}
+
 #[test]
 fn vague_prices_hardly_count() {
     let strikes: Vec<f64> = (0..11).map(|i| 75.0 + 5.0 * i as f64).collect();

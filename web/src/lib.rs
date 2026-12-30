@@ -14,6 +14,7 @@ use options_pricer::parity::Parity;
 use options_pricer::portfolio::{self, Book, Change, Holding};
 use options_pricer::strategy::Strategy;
 use options_pricer::surface::{Arbitrage, Surface};
+use options_pricer::table;
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
     black_scholes, heston, implied_vol, monte_carlo, HestonParams, Market, McConfig, OptionKind,
@@ -619,7 +620,7 @@ pub extern "C" fn book_explained(spot: f64, vol: f64, years: f64) -> i32 {
 }
 
 fn read_input() -> Answer<Vec<chain::Quote>> {
-    Ok(chain::parse_csv(&input_text())?)
+    Ok(table::read(&input_text(), None)?.quotes)
 }
 
 /// Reads the option chain written to [`input_ptr`]. Gives, for each quote, 1 for
@@ -641,7 +642,7 @@ pub extern "C" fn read_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
                 let vol = verdict.vol().map_or(f64::NAN, |v| v.vol);
                 let place = match verdict {
                     Verdict::Used(_) => 0.0,
-                    Verdict::Spare(_) => 1.0,
+                    Verdict::Spare(_) | Verdict::Vague => 1.0,
                     Verdict::Odd(_) | Verdict::Impossible(_) => 2.0,
                 };
                 [put, q.option.strike, q.option.expiry, q.price, vol, place]

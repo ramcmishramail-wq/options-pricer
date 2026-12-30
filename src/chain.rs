@@ -1,15 +1,12 @@
-//! Reading a chain of option quotes and turning it into a volatility smile.
+//! Turning a chain of option quotes into a volatility smile.
 
 use crate::black_scholes;
-use crate::csv;
 use crate::heston::{VolQuote, VOL_DETAIL};
 use crate::implied_vol;
 use crate::math::quantile;
 use crate::parity;
 use crate::surface::{Svi, Target};
 use crate::types::{Market, OptionKind, PricingError, Vanilla};
-
-pub use crate::csv::ParseError;
 
 /// One quoted option.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,26 +16,6 @@ pub struct Quote {
     /// How far the true price may be from `price`, such as half the gap between
     /// the buying and the selling price. 0 if that is not known.
     pub error: f64,
-}
-
-/// Reads a file with the columns `type,strike,expiry,price`. The expiry is in
-/// years, or in days when written like `90d`. Blank lines and lines starting
-/// with `#` are skipped.
-pub fn parse_csv(text: &str) -> Result<Vec<Quote>, ParseError> {
-    csv::rows(text, &["type", "strike", "expiry", "price"])?
-        .iter()
-        .map(|row| {
-            Ok(Quote {
-                option: Vanilla {
-                    kind: row.kind()?,
-                    strike: row.positive("strike")?,
-                    expiry: row.expiry()?,
-                },
-                price: row.positive("price")?,
-                error: 0.0,
-            })
-        })
-        .collect()
 }
 
 /// Implied volatility of every quote, in the same order. A quote outside the
@@ -87,6 +64,9 @@ pub enum Verdict {
     /// In the money, so other quotes say the same about volatility but more
     /// exactly.
     Spare(VolQuote),
+    /// In the money, with a price so close to what the option would pay at once
+    /// that its error hides the part that depends on volatility.
+    Vague,
     /// Far off the curve through the others, so the price is probably old or
     /// wrong.
     Odd(VolQuote),
@@ -99,7 +79,7 @@ impl Verdict {
     pub fn vol(&self) -> Option<VolQuote> {
         match *self {
             Verdict::Used(v) | Verdict::Spare(v) | Verdict::Odd(v) => Some(v),
-            Verdict::Impossible(_) => None,
+            Verdict::Vague | Verdict::Impossible(_) => None,
         }
     }
 
@@ -155,9 +135,21 @@ impl Verdict {
 /// # Ok::<(), options_pricer::PricingError>(())
 /// ```
 pub fn screen(m: &Market, quotes: &[Quote]) -> Vec<Verdict> {
+    let rounding = 0.5 * tick(quotes);
     let mut verdicts: Vec<Verdict> = implied_vols(m, quotes)
         .into_iter()
-        .map(|vol| vol.map_or_else(Verdict::Impossible, Verdict::Spare))
+        .zip(quotes)
+        .map(|(vol, quote)| match vol {
+            Ok(vol) => Verdict::Spare(vol),
+            Err(PricingError::NoImpliedVol {
+                price,
+                lower,
+                upper,
+            }) if (price - price.clamp(lower, upper)).abs() <= quote.error.max(rounding) => {
+                Verdict::Vague
+            }
+            Err(e) => Verdict::Impossible(e),
+        })
         .collect();
     let mut dates: Vec<f64> = quotes.iter().map(|q| q.option.expiry).collect();
     dates.sort_by(f64::total_cmp);

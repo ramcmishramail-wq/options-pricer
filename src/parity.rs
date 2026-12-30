@@ -10,7 +10,8 @@
 //!
 //! Over the strikes of one expiry this is a straight line. Its slope gives the
 //! interest rate `r`, and it crosses zero at the forward price `F`, which gives
-//! the dividend yield `q`.
+//! the dividend yield `q`. Strikes whose prices are vague, because buyers and
+//! sellers are far apart, count less for the line.
 //!
 //! All of this needs European options. An American put is worth more than the
 //! rule says, because it may be exercised early.
@@ -63,6 +64,9 @@ pub struct Pair {
     /// probably old or wrong. Such a pair is left out of the fit. It takes five
     /// pairs to tell which one is the odd one out.
     pub suspect: bool,
+    /// How much the pair counts for the line: 1 if both prices are exact, and
+    /// less the larger the [`Quote::error`] of either.
+    pub weight: f64,
 }
 
 impl Parity {
@@ -90,6 +94,7 @@ impl Parity {
             positive("strike", q.option.strike)?;
             positive("expiry", q.option.expiry)?;
             non_negative("price", q.price)?;
+            non_negative("error of a price", q.error)?;
         }
         let mut dates: Vec<f64> = quotes.iter().map(|q| q.option.expiry).collect();
         dates.sort_by(f64::total_cmp);
@@ -99,7 +104,7 @@ impl Parity {
         let mut most = 0;
         let mut expiries = Vec::new();
         for expiry in dates {
-            let points = differences(quotes, expiry);
+            let points = points(spot, quotes, expiry, tick);
             most = most.max(points.len());
             if points.len() >= 2 {
                 expiries.push(Forward::fit(spot, expiry, &points, tick)?);
@@ -129,23 +134,23 @@ impl Parity {
 }
 
 impl Forward {
-    fn fit(spot: f64, expiry: f64, points: &[(f64, f64)], tick: f64) -> Result<Self> {
+    fn fit(spot: f64, expiry: f64, points: &[Point], tick: f64) -> Result<Self> {
         let suspects = suspects(points, smallest_gap(spot, tick));
-        let kept: Vec<(f64, f64)> = points
+        let kept: Vec<&Point> = points
             .iter()
             .zip(&suspects)
             .filter(|(_, &suspect)| !suspect)
-            .map(|(&p, _)| p)
+            .map(|(p, _)| p)
             .collect();
 
-        let count = kept.len() as f64;
-        let strike = kept.iter().map(|p| p.0).sum::<f64>() / count;
-        let difference = kept.iter().map(|p| p.1).sum::<f64>() / count;
-        let spread: f64 = kept.iter().map(|p| (p.0 - strike).powi(2)).sum();
-        let both: f64 = kept
-            .iter()
-            .map(|p| (p.0 - strike) * (p.1 - difference))
-            .sum();
+        let sum = |value: &dyn Fn(&Point) -> f64| -> f64 {
+            kept.iter().map(|p| p.weight * value(p)).sum()
+        };
+        let total = sum(&|_| 1.0);
+        let strike = sum(&|p| p.strike) / total;
+        let difference = sum(&|p| p.difference) / total;
+        let spread = sum(&|p| (p.strike - strike).powi(2));
+        let both = sum(&|p| (p.strike - strike) * (p.difference - difference));
         let above_zero = |name, value: f64| {
             if value > 0.0 {
                 return Ok(value);
@@ -159,10 +164,10 @@ impl Forward {
             strike + difference / discount,
         )?;
 
-        let gap = |&(strike, difference): &(f64, f64)| difference - discount * (price - strike);
-        let squares: f64 = kept.iter().map(|p| gap(p).powi(2)).sum();
+        let gap = |p: &Point| p.difference - discount * (price - p.strike);
+        let squares = sum(&|p| gap(p).powi(2));
         // Two prices rounded to a step have at least this variance together.
-        let variance = (squares / (count - 2.0)).max(tick * tick / 6.0);
+        let variance = (squares / (kept.len() as f64 - 2.0)).max(tick * tick / 6.0);
         let error = (variance / spread).sqrt() / (discount * expiry);
         let rate = -discount.ln() / expiry;
         Ok(Forward {
@@ -175,50 +180,71 @@ impl Forward {
                 .iter()
                 .zip(suspects)
                 .map(|(p, suspect)| Pair {
-                    strike: p.0,
+                    strike: p.strike,
                     gap: gap(p),
                     suspect,
+                    weight: p.weight,
                 })
                 .collect(),
         })
     }
 
     /// Inverse variance of the rate, up to a factor that is the same for every
-    /// expiry if all prices are equally exact.
+    /// expiry if exact prices are equally exact in all of them.
     fn weight(&self) -> f64 {
-        let mean = self.kept().sum::<f64>() / self.kept().count() as f64;
-        let spread: f64 = self.kept().map(|k| (k - mean).powi(2)).sum();
+        let sum = |value: &dyn Fn(&Pair) -> f64| -> f64 {
+            self.kept().map(|p| p.weight * value(p)).sum()
+        };
+        let mean = sum(&|p| p.strike) / sum(&|_| 1.0);
+        let spread = sum(&|p| (p.strike - mean).powi(2));
         spread * (self.expiry * (-self.rate * self.expiry).exp()).powi(2)
     }
 
-    /// Strikes that the line was fitted to.
-    fn kept(&self) -> impl Iterator<Item = f64> + '_ {
-        self.pairs.iter().filter(|p| !p.suspect).map(|p| p.strike)
+    /// The pairs that the line was fitted to.
+    fn kept(&self) -> impl Iterator<Item = &Pair> {
+        self.pairs.iter().filter(|p| !p.suspect)
     }
 }
 
-/// Strike, and call less put, for every strike quoted both ways, lowest first.
-fn differences(quotes: &[Quote], expiry: f64) -> Vec<(f64, f64)> {
-    let mut points: Vec<(f64, f64)> = quotes
+/// What a call and a put with the same strike say.
+struct Point {
+    strike: f64,
+    /// Price of the call less that of the put.
+    difference: f64,
+    weight: f64,
+}
+
+/// One point for every strike quoted both ways, lowest first.
+fn points(spot: f64, quotes: &[Quote], expiry: f64, tick: f64) -> Vec<Point> {
+    // How exact a price can be at best: a ten-thousandth of the spot is too
+    // little to matter, and rounding hides anything below a step.
+    let best = tick.max(1e-4 * spot);
+    let mut points: Vec<Point> = quotes
         .iter()
         .filter(|q| q.option.kind == OptionKind::Call && q.option.expiry == expiry)
         .filter_map(|call| {
             let twin = Vanilla::put(call.option.strike, expiry);
             let put = quotes.iter().find(|q| q.option == twin)?;
-            Some((call.option.strike, call.price - put.price))
+            let error = call.error.hypot(put.error);
+            Some(Point {
+                strike: call.option.strike,
+                difference: call.price - put.price,
+                weight: 1.0 / (1.0 + (error / best).powi(2)),
+            })
         })
         .collect();
-    points.sort_by(|a, b| a.0.total_cmp(&b.0));
-    points.dedup_by_key(|p| p.0);
+    points.sort_by(|a, b| a.strike.total_cmp(&b.strike));
+    points.dedup_by_key(|p| p.strike);
     points
 }
 
 /// Strikes at which the call and the put of one expiry contradict each other, so
 /// one of the two prices is probably wrong.
 pub(crate) fn disputed(spot: f64, quotes: &[Quote], expiry: f64) -> Vec<f64> {
-    let points = differences(quotes, expiry);
-    let suspects = suspects(&points, smallest_gap(spot, tick(quotes)));
-    let strikes = points.iter().map(|p| p.0).zip(suspects);
+    let tick = tick(quotes);
+    let points = points(spot, quotes, expiry, tick);
+    let suspects = suspects(&points, smallest_gap(spot, tick));
+    let strikes = points.iter().map(|p| p.strike).zip(suspects);
     strikes
         .filter(|&(_, suspect)| suspect)
         .map(|s| s.0)
@@ -236,21 +262,41 @@ fn smallest_gap(spot: f64, tick: f64) -> f64 {
 /// prices cannot move far (Theil 1950, Sen 1968).
 ///
 /// Seven in ten distances are taken as ordinary. Far means four times the
-/// largest of these, and at least `smallest`.
-fn suspects(points: &[(f64, f64)], smallest: f64) -> Vec<bool> {
+/// largest of these, and at least `smallest`. Vague prices count less, and their
+/// distances are divided by how much vaguer they are than exact ones.
+fn suspects(points: &[Point], smallest: f64) -> Vec<bool> {
     if points.len() < 5 {
         return vec![false; points.len()];
     }
     let mut slopes = Vec::new();
     for (i, a) in points.iter().enumerate() {
-        slopes.extend(points[..i].iter().map(|b| (a.1 - b.1) / (a.0 - b.0)));
+        slopes.extend(points[..i].iter().map(|b| {
+            let slope = (a.difference - b.difference) / (a.strike - b.strike);
+            (slope, (1.0 / a.weight + 1.0 / b.weight).powf(-0.5))
+        }));
     }
-    let slope = quantile(slopes, 0.5);
-    let level = quantile(points.iter().map(|p| p.1 - slope * p.0).collect(), 0.5);
+    let slope = middle(slopes);
+    let levels = points.iter().map(|p| {
+        let level = p.difference - slope * p.strike;
+        (level, p.weight.sqrt())
+    });
+    let level = middle(levels.collect());
     let off: Vec<f64> = points
         .iter()
-        .map(|p| (p.1 - slope * p.0 - level).abs())
+        .map(|p| (p.difference - slope * p.strike - level).abs() * p.weight.sqrt())
         .collect();
     let limit = (4.0 * quantile(off.clone(), 0.7)).max(smallest);
     off.iter().map(|&distance| distance > limit).collect()
+}
+
+/// The value in the middle of all, each counted with its weight.
+fn middle(mut values: Vec<(f64, f64)>) -> f64 {
+    values.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = 0.5 * values.iter().map(|v| v.1).sum::<f64>();
+    let mut below = 0.0;
+    let passes = |v: &&(f64, f64)| {
+        below += v.1;
+        below > half
+    };
+    values.iter().find(passes).map_or(f64::NAN, |v| v.0)
 }
