@@ -79,10 +79,15 @@ fn rule() -> &'static [(f64, f64)] {
     RULE.get_or_init(|| gauss_legendre(24))
 }
 
+/// Steepest tilt of the integration path. Beyond a slope of 1 the integrand
+/// would grow instead of falling.
+const MAX_TILT: f64 = 0.27;
+
 /// Price of a European option. The `vol` field of `m` is ignored.
 ///
-/// Uses the single-integral form of Lewis (2001), integrated panel by panel
-/// until the remaining tail is negligible.
+/// Uses the single-integral form of Lewis (2001) along a tilted path, as
+/// suggested by Andersen and Lake (2019), so that it stays fast and accurate
+/// for short expiries, far strikes and extreme parameters.
 ///
 /// ```
 /// use options_pricer::{heston, HestonParams, Market, Vanilla};
@@ -101,22 +106,38 @@ pub fn price(m: &Market, params: &HestonParams, o: &Vanilla) -> Result<f64> {
     let spot_pv = m.spot * (-m.dividend * t).exp();
     let strike_pv = o.strike * m.discount(t);
     let k = (spot_pv / strike_pv).ln();
-    let integrand = |u: f64| {
-        let phi = params.characteristic(Complex::new(u, -0.5), t);
-        let (sin, cos) = (u * k).sin_cos();
-        (phi.re * cos - phi.im * sin) / (u * u + 0.25)
+
+    // Far out the integrand behaves like exp((-decay + i phase) u). Tilting the
+    // path from u to (1 + i tilt) u trades oscillation for decay.
+    let reach = (params.v0 + params.kappa * params.theta * t) / params.xi;
+    let decay = reach * (1.0 - params.rho * params.rho).sqrt();
+    let phase = k - reach * params.rho;
+    let tilt = if k * phase > 0.0 {
+        (phase / decay).clamp(-MAX_TILT, MAX_TILT)
+    } else {
+        0.0
     };
-    // Resolve both the decay of the characteristic function and the
-    // oscillation from the strike.
+    let direction = Complex::new(1.0, tilt);
+    let integrand = |x: f64| {
+        let u = direction.scale(x);
+        let phi = params.characteristic(u - Complex::new(0.0, 0.5), t);
+        let strike = Complex::new(-u.im * k, u.re * k).exp();
+        (direction * phi * strike / (u * u + Complex::new(0.25, 0.0))).re
+    };
+
+    // The first panel is narrow because of the poles at ±i/2 and the width of
+    // the bell in the middle. The next ones double, but never cover more than a
+    // few oscillations. The strike turns the integrand at the rate k. The model
+    // adds to that in proportion to u, up to the rate it has far out.
     let mean_var = params.theta
         + (params.v0 - params.theta) * -(-params.kappa * t).exp_m1() / (params.kappa * t);
-    let max_width = (2.0 / (mean_var * t).sqrt()).min(PI / k.abs().max(1e-12));
+    let far = reach * params.rho.abs() + decay * tilt.abs();
+    let widest = |u: f64| 16.0 / (k.abs() + far.min(3.0 * mean_var * t * u));
+    let mut width = widest(0.0).min(0.5).min(4.0 / (mean_var * t).sqrt());
+    let mut start = 0.0;
     let mut total = 0.0;
     let mut quiet = 0;
-    // The denominator has poles at ±i/2, so the first panels are narrow.
-    let mut width = max_width.min(0.5);
-    let mut start = 0.0;
-    for _ in 0..20_000 {
+    for _ in 0..2_000 {
         let mut size = 0.0;
         for &(x, w) in rule() {
             let f = integrand(start + 0.5 * width * (x + 1.0));
@@ -124,7 +145,7 @@ pub fn price(m: &Market, params: &HestonParams, o: &Vanilla) -> Result<f64> {
             size += 0.5 * width * w * f.abs();
         }
         start += width;
-        width = (1.5 * width).min(max_width);
+        width = (2.0 * width).min(widest(start));
         quiet = if size < 1e-14 { quiet + 1 } else { 0 };
         if quiet == 2 {
             let call = spot_pv - (spot_pv * strike_pv).sqrt() / PI * total;

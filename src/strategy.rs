@@ -1,6 +1,6 @@
 //! Multi-leg positions: value, Greeks, payoff, break-evens and extremes.
 
-use crate::black_scholes::{self, Greeks};
+use crate::black_scholes::{self, DigitalPayout, Greeks};
 use crate::types::{finite, invalid, Market, OptionKind, Result, Vanilla};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +34,10 @@ pub struct Profile {
     pub max_profit: Option<f64>,
     /// Largest loss as a positive number. `None` when it has no limit.
     pub max_loss: Option<f64>,
+    /// Probability of ending with a profit if the spot grows at the interest
+    /// rate and has the market's volatility. That is the assumption behind the
+    /// prices, not a forecast.
+    pub chance_of_profit: f64,
 }
 
 impl Strategy {
@@ -230,12 +234,40 @@ impl Strategy {
 
         let best = corners.iter().map(|&s| profit(s)).fold(f64::MIN, f64::max);
         let worst = corners.iter().map(|&s| profit(s)).fold(f64::MAX, f64::min);
+
+        // The profit keeps its sign between break-evens, so one spot from each
+        // stretch settles it.
+        let mut chance_of_profit = 0.0;
+        for i in 0..=break_evens.len() {
+            let low = if i == 0 { 0.0 } else { break_evens[i - 1] };
+            let (inside, chance_above_high) = match break_evens.get(i) {
+                Some(&high) => (0.5 * (low + high), self.chance_above(m, high)?),
+                None => (2.0 * low.max(top), 0.0),
+            };
+            if profit(inside) > 0.0 {
+                chance_of_profit += self.chance_above(m, low)? - chance_above_high;
+            }
+        }
+
         Ok(Profile {
             cost,
             break_evens,
             max_profit: (final_slope <= 0.0).then_some(best),
             max_loss: (final_slope >= 0.0).then_some(-worst),
+            chance_of_profit,
         })
+    }
+
+    /// Probability that the spot ends above a level.
+    fn chance_above(&self, m: &Market, level: f64) -> Result<f64> {
+        if level <= 0.0 {
+            return Ok(1.0);
+        }
+        let digital = Vanilla::call(level, self.expiry);
+        Ok(
+            black_scholes::digital(m, &digital, DigitalPayout::Cash(1.0))?
+                / m.discount(self.expiry),
+        )
     }
 }
 

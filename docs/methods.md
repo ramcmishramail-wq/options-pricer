@@ -114,7 +114,18 @@ C = S e^{-qT} - \frac{\sqrt{SK}\,e^{-(r+q)T/2}}{\pi}
 \int_0^\infty \mathrm{Re}\!\left[e^{iu\ln(F/K)}\,\varphi(u - \tfrac i2)\right] \frac{du}{u^2 + \frac14} .
 ```
 
-The textbook form of $\varphi$ can jump between branches of the complex logarithm at long expiries. The library uses the form of Albrecher et al., which does not. The integral is computed by Gauss-Legendre quadrature on panels that start narrow, because of the denominator, and stop once the tail is negligible.
+The textbook form of $\varphi$ can jump between branches of the complex logarithm at long expiries. The library uses the form of Albrecher et al., which does not.
+
+The hard part is the tail. Far out the integrand behaves like $e^{-au} e^{ibu}$ with
+
+```math
+a = \frac{v_0 + \kappa\theta T}{\xi} \sqrt{1-\rho^2}, \qquad
+b = \ln\frac FK - \rho\,\frac{v_0 + \kappa\theta T}{\xi} .
+```
+
+When $a$ is small it dies slowly and turns thousands of times on the way. Andersen and Lake's remedy is to integrate along the tilted line $(1 + i\tau)u$ instead of the real axis, which Cauchy's theorem allows because no pole lies between the two. The decay rate becomes $a + \tau b$, so choosing $\tau$ with the sign of $b$ turns oscillation into decay. The library uses $`\tau = b/a`$, limited to 0.27 in size, and only when $b$ and $\ln(F/K)$ have the same sign, so that the start of the integral does not grow.
+
+What remains is smooth. Gauss-Legendre panels start narrow, because of the denominator, double in width while covering at most a few turns each, and stop once the tail is negligible. A price takes well under a millisecond even for extreme parameters.
 
 **Simulation** uses Andersen's quadratic-exponential scheme, which matches the mean and variance of $v$ at each step and behaves well even when $v$ often touches zero.
 

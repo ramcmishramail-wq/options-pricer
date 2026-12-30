@@ -485,7 +485,9 @@ fn cmd_strategy(mut a: Args) -> CliResult<String> {
     let _ = writeln!(out, "\n{label:<14}{:.4}", p.cost.abs());
     let _ = writeln!(out, "{:<14}{}", "Max profit", limit(p.max_profit));
     let _ = writeln!(out, "{:<14}{}", "Max loss", limit(p.max_loss));
-    let _ = writeln!(out, "{:<14}{}\n", "Break-even", break_evens.join(", "));
+    let _ = writeln!(out, "{:<14}{}", "Break-even", break_evens.join(", "));
+    let chance = 100.0 * p.chance_of_profit;
+    let _ = writeln!(out, "{:<14}{chance:.1}%\n", "Profit chance");
     out += &greeks_table(&strategy.greeks(&m).map_err(say)?);
     Ok(out)
 }

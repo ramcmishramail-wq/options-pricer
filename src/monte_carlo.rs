@@ -137,13 +137,18 @@ pub(crate) fn run_batches<T: Send>(
             done.push((batch, work(&mut streams[batch].clone(), count)));
         }
     };
-    let mut parts: Vec<(usize, T)> = thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("a simulation thread panicked"))
-            .collect()
-    });
+    let mut parts: Vec<(usize, T)> = if threads == 1 {
+        // Also the only way to run in a browser, where threads cannot start.
+        worker()
+    } else {
+        thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("a simulation thread panicked"))
+                .collect()
+        })
+    };
     parts.sort_by_key(|(batch, _)| *batch);
     parts.into_iter().map(|(_, part)| part).collect()
 }

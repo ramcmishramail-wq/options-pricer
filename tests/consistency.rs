@@ -7,6 +7,7 @@ use options_pricer::black_scholes::{self, digital, DigitalPayout};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::heston::{self, VolQuote};
 use options_pricer::implied_vol;
+use options_pricer::math::norm_pdf;
 use options_pricer::monte_carlo;
 use options_pricer::rng::Rng;
 use options_pricer::strategy::{Instrument, Leg, Strategy};
@@ -417,6 +418,46 @@ fn heston_reduces_to_black_scholes() {
 }
 
 #[test]
+fn heston_prices_are_sane_at_the_extremes() {
+    // A call must lie between its payoff and the spot, and a butterfly cannot
+    // have a negative price. The corners include tails that barely decay.
+    let m = Market::new(100.0, 0.0, 0.0, 0.0);
+    let mut priced = 0;
+    for v0 in [1e-4, 1.0] {
+        for theta in [1e-4, 1.0] {
+            for kappa in [0.1, 20.0] {
+                for xi in [0.01, 2.0] {
+                    for rho in [-0.99, 0.0, 0.99] {
+                        for expiry in [1.0 / 365.0, 0.5, 10.0] {
+                            let p = HestonParams {
+                                v0,
+                                kappa,
+                                theta,
+                                xi,
+                                rho,
+                            };
+                            let calls = [60.0, 80.0, 100.0, 120.0, 140.0].map(|strike| {
+                                let c =
+                                    heston::price(&m, &p, &Vanilla::call(strike, expiry)).unwrap();
+                                let payoff = f64::max(100.0 - strike, 0.0);
+                                assert!(c >= payoff - 1e-10 && c <= 100.0, "{p:?} {expiry}: {c}");
+                                priced += 1;
+                                c
+                            });
+                            for w in calls.windows(3) {
+                                let butterfly = w[0] - 2.0 * w[1] + w[2];
+                                assert!(butterfly > -1e-9, "{p:?} {expiry}: {butterfly}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(priced, 720);
+}
+
+#[test]
 fn heston_simulation_matches_the_integral() {
     let m = Market::new(100.0, 0.03, 0.01, 0.0);
     // The second set breaks the Feller condition badly, so variance hits zero.
@@ -523,6 +564,50 @@ fn strategy_profiles() {
     );
 
     assert!(Strategy::strangle(110.0, 90.0, 0.25).is_err());
+}
+
+#[test]
+fn chance_of_profit_matches_the_final_distribution() {
+    let m = Market::new(100.0, 0.05, 0.02, 0.25);
+    let t: f64 = 0.4;
+    let positions = [
+        Strategy::straddle(100.0, t),
+        Strategy::strangle(90.0, 115.0, t),
+        Strategy::bull_call_spread(95.0, 110.0, t),
+        Strategy::butterfly(85.0, 100.0, 115.0, t),
+        Strategy::iron_condor([80.0, 92.0, 107.0, 125.0], t),
+        Strategy::covered_call(105.0, t),
+    ];
+    for position in positions {
+        let position = position.unwrap();
+        let p = position.profile(&m).unwrap();
+        // Add up the normal density wherever the position ends with a profit.
+        let h = 1e-4;
+        let drift = (m.rate - m.dividend - 0.5 * m.vol * m.vol) * t;
+        let want: f64 = (-80_000..80_000)
+            .map(|i| h * (f64::from(i) + 0.5))
+            .filter(|z| {
+                let spot = m.spot * (drift + m.vol * t.sqrt() * z).exp();
+                position.payoff(spot) > p.cost
+            })
+            .map(|z| h * norm_pdf(z))
+            .sum();
+        close(p.chance_of_profit, want, 1e-4, "chance of profit");
+    }
+
+    // Nothing to gain: a short stock position that starts at its best.
+    let hopeless = Strategy::new(vec![
+        Leg {
+            quantity: -1.0,
+            instrument: Instrument::Option(Vanilla::put(100.0, t)),
+        },
+        Leg {
+            quantity: 1.0,
+            instrument: Instrument::Option(Vanilla::put(100.0, t)),
+        },
+    ])
+    .unwrap();
+    assert_eq!(hopeless.profile(&m).unwrap().chance_of_profit, 0.0);
 }
 
 #[test]

@@ -6,6 +6,7 @@
 //! volatility and a drift of its own.
 
 use crate::black_scholes::{greeks, price_unchecked};
+use crate::math::norm_cdf;
 use crate::monte_carlo::{run_batches, McConfig};
 use crate::types::{at_least, finite, non_negative, positive, Market, Result, Vanilla};
 
@@ -81,24 +82,34 @@ pub fn simulate(
     let interest = (m.rate * dt).exp();
     let dividend = (m.dividend * dt).exp_m1();
 
+    // The option's delta on each date is `scale * N(slope * ln(S/K) + shift)`,
+    // where only the spot S differs between paths.
+    let sign = o.kind.sign();
+    let deltas: Vec<[f64; 3]> = (1..n)
+        .map(|i| {
+            let left = o.expiry - i as f64 * dt;
+            let sd = m.vol * left.sqrt();
+            let shift = (m.rate - m.dividend) * left / sd + 0.5 * sd;
+            let scale = (-m.dividend * left).exp();
+            [sign * scale, sign / sd, sign * shift]
+        })
+        .collect();
+
     let batches = run_batches(config.paths, config.seed, config.threads, |rng, count| {
         let mut results = Vec::with_capacity(count);
         for _ in 0..count {
+            let mut moneyness = (m.spot / o.strike).ln();
             let mut spot = m.spot;
             let mut held = first_delta;
             let mut costs = plan.cost * held.abs() * spot;
             let mut cash = premium - held * spot - costs;
-            for i in 1..=n {
-                spot *= (step_drift + step_sd * rng.normal()).exp();
+            for i in 0..n {
+                moneyness += step_drift + step_sd * rng.normal();
+                spot = o.strike * moneyness.exp();
                 cash = cash * interest + held * spot * dividend;
                 costs *= interest;
-                if i < n {
-                    let left = Vanilla {
-                        expiry: o.expiry - i as f64 * dt,
-                        ..*o
-                    };
-                    // The inputs were checked above, so this cannot fail.
-                    let target = greeks(&m.with_spot(spot), &left).map_or(held, |g| g.delta);
+                if let Some([scale, slope, shift]) = deltas.get(i) {
+                    let target = scale * norm_cdf(slope * moneyness + shift);
                     let fee = plan.cost * (target - held).abs() * spot;
                     cash -= (target - held) * spot + fee;
                     costs += fee;

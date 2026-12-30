@@ -107,3 +107,20 @@ fn fang_oosterlee_heston_calls() {
         close(got, want, 1e-10, "Heston call");
     }
 }
+
+#[test]
+fn heston_with_a_slow_oscillating_tail() {
+    // Low variance, wild volatility and strong correlation: the integrand is
+    // still 1e-24 of its peak at u = 1,200,000. The value comes from integrating
+    // along the real axis to 30 digits with mpmath.
+    let p = HestonParams {
+        v0: 1e-4,
+        kappa: 0.1,
+        theta: 1e-4,
+        xi: 2.0,
+        rho: -0.9,
+    };
+    let m = Market::new(100.0, 0.0, 0.0, 0.0);
+    let got = heston::price(&m, &p, &Vanilla::call(101.0, 0.5)).unwrap();
+    close(got, 0.0012243058513595716, 1e-11, "Heston call");
+}
