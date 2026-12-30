@@ -1,0 +1,37 @@
+//! Option pricing with no dependencies.
+//!
+//! The same contract can be priced several independent ways, which is also how
+//! the library is tested: the methods have to agree with each other.
+//!
+//! | Module | What it does |
+//! |---|---|
+//! | [`black_scholes`] | closed-form European and digital prices, eight Greeks |
+//! | [`tree`] | Cox-Ross-Rubinstein and Leisen-Reimer binomial trees |
+//! | [`finite_difference`] | Crank-Nicolson solver, early-exercise boundary |
+//! | [`monte_carlo`] | European, Asian, barrier and American simulation |
+//! | [`barrier`], [`asian`] | closed forms for path-dependent options |
+//! | [`implied_vol`] | volatility from a price, European or American |
+//! | [`heston`] | stochastic volatility: pricing, simulation, calibration |
+//! | [`strategy`] | multi-leg positions |
+//! | [`chain`] | quotes from CSV to a volatility smile |
+
+#![forbid(unsafe_code)]
+
+pub mod asian;
+pub mod barrier;
+pub mod black_scholes;
+pub mod chain;
+pub mod finite_difference;
+pub mod heston;
+pub mod implied_vol;
+pub mod math;
+pub mod monte_carlo;
+pub mod rng;
+pub mod strategy;
+pub mod tree;
+mod types;
+
+pub use black_scholes::Greeks;
+pub use heston::HestonParams;
+pub use monte_carlo::{McConfig, McResult};
+pub use types::{Market, OptionKind, PricingError, Result, Style, Vanilla};

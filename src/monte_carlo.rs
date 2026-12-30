@@ -1,0 +1,436 @@
+//! Parallel Monte Carlo pricing with antithetic paths and control variates.
+//!
+//! Paths are split into a fixed number of batches, each with its own random
+//! stream. The answer therefore depends on the seed and the path count but not
+//! on how many threads ran it.
+
+use crate::asian::{self, Asian, Averaging};
+use crate::barrier::Barrier;
+use crate::black_scholes::price_unchecked;
+use crate::math::solve;
+use crate::rng::Rng;
+use crate::types::{at_least, positive, Market, Result, Vanilla};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+const BATCHES: usize = 64;
+
+/// Simulation settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McConfig {
+    /// Total paths, counting both halves of each antithetic pair.
+    pub paths: usize,
+    /// Time steps per path, for the methods that need the whole path.
+    pub steps: usize,
+    pub seed: u64,
+    /// Worker threads. Zero means one per available core.
+    pub threads: usize,
+}
+
+impl Default for McConfig {
+    fn default() -> Self {
+        McConfig {
+            paths: 200_000,
+            steps: 50,
+            seed: 42,
+            threads: 0,
+        }
+    }
+}
+
+impl McConfig {
+    pub(crate) fn validate(&self) -> Result<()> {
+        at_least("paths", self.paths, 1_000, "at least 1000")?;
+        at_least("steps", self.steps, 1, "at least 1")
+    }
+}
+
+/// A simulated price and its sampling error.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct McResult {
+    pub price: f64,
+    pub std_error: f64,
+    pub paths: usize,
+}
+
+impl McResult {
+    /// 95% confidence interval.
+    pub fn confidence_interval(&self) -> (f64, f64) {
+        let half = 1.959_964 * self.std_error;
+        (self.price - half, self.price + half)
+    }
+}
+
+/// Running first and second moments of a sample and its control.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moments {
+    n: f64,
+    mean_y: f64,
+    mean_x: f64,
+    yy: f64,
+    xx: f64,
+    xy: f64,
+}
+
+impl Moments {
+    fn push(&mut self, y: f64, x: f64) {
+        self.merge(&Moments {
+            n: 1.0,
+            mean_y: y,
+            mean_x: x,
+            ..Moments::default()
+        });
+    }
+
+    fn merge(&mut self, o: &Moments) {
+        let n = self.n + o.n;
+        if n == 0.0 {
+            return;
+        }
+        let (dy, dx) = (o.mean_y - self.mean_y, o.mean_x - self.mean_x);
+        let w = self.n * o.n / n;
+        self.yy += o.yy + w * dy * dy;
+        self.xx += o.xx + w * dx * dx;
+        self.xy += o.xy + w * dx * dy;
+        self.mean_y += dy * o.n / n;
+        self.mean_x += dx * o.n / n;
+        self.n = n;
+    }
+}
+
+/// Averages `sample` over `config.paths / 2` independent draws. Each draw
+/// returns a value and a control whose true mean is `control_mean`; a control
+/// that never varies is ignored.
+pub(crate) fn run<S, F>(config: &McConfig, control_mean: f64, new_sampler: S) -> McResult
+where
+    S: Fn() -> F + Sync,
+    F: FnMut(&mut Rng) -> (f64, f64),
+{
+    let samples = (config.paths / 2).max(1);
+    let mut stream = Rng::new(config.seed);
+    let streams: Vec<Rng> = (0..BATCHES)
+        .map(|_| {
+            let own = stream.clone();
+            stream.jump();
+            own
+        })
+        .collect();
+    let threads = match config.threads {
+        0 => thread::available_parallelism().map_or(1, |n| n.get()),
+        n => n,
+    }
+    .min(BATCHES);
+
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        loop {
+            let batch = next.fetch_add(1, Ordering::Relaxed);
+            if batch >= BATCHES {
+                return done;
+            }
+            let count = samples / BATCHES + usize::from(batch < samples % BATCHES);
+            let mut rng = streams[batch].clone();
+            let mut sampler = new_sampler();
+            let mut moments = Moments::default();
+            for _ in 0..count {
+                let (y, x) = sampler(&mut rng);
+                moments.push(y, x);
+            }
+            done.push((batch, moments));
+        }
+    };
+    let mut parts: Vec<(usize, Moments)> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("a simulation thread panicked"))
+            .collect()
+    });
+    // Merge in batch order so rounding does not depend on scheduling.
+    parts.sort_by_key(|(batch, _)| *batch);
+    let mut total = Moments::default();
+    for (_, part) in &parts {
+        total.merge(part);
+    }
+
+    let beta = if total.xx > 0.0 {
+        total.xy / total.xx
+    } else {
+        0.0
+    };
+    let residual = (total.yy - beta * total.xy).max(0.0);
+    McResult {
+        price: total.mean_y - beta * (total.mean_x - control_mean),
+        std_error: (residual / (total.n - 1.0).max(1.0) / total.n).sqrt(),
+        paths: samples * 2,
+    }
+}
+
+/// Averages a path functional over an antithetic pair.
+fn antithetic(
+    z: &[f64],
+    mut f: impl FnMut(&mut dyn Iterator<Item = f64>) -> (f64, f64),
+) -> (f64, f64) {
+    let a = f(&mut z.iter().copied());
+    let b = f(&mut z.iter().map(|z| -z));
+    (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1))
+}
+
+struct Step {
+    drift: f64,
+    sd: f64,
+}
+
+fn step(m: &Market, dt: f64) -> Step {
+    Step {
+        drift: (m.rate - m.dividend - 0.5 * m.vol * m.vol) * dt,
+        sd: m.vol * dt.sqrt(),
+    }
+}
+
+/// European option, using the discounted spot at expiry as the control.
+pub fn european(m: &Market, o: &Vanilla, config: &McConfig) -> Result<McResult> {
+    m.validate()?;
+    o.validate()?;
+    config.validate()?;
+    let st = step(m, o.expiry);
+    let df = m.discount(o.expiry);
+    let control_mean = m.spot * (-m.dividend * o.expiry).exp();
+    Ok(run(config, control_mean, || {
+        |rng: &mut Rng| {
+            antithetic(&[rng.normal()], |z| {
+                let z = z.next().unwrap_or(0.0);
+                let s = m.spot * (st.drift + st.sd * z).exp();
+                (df * o.payoff(s), df * s)
+            })
+        }
+    }))
+}
+
+/// Average-price (Asian) option. An arithmetic average uses the geometric one,
+/// which has a closed form, as its control. `config.steps` is ignored: the path
+/// has one step per fixing.
+pub fn asian(m: &Market, a: &Asian, config: &McConfig) -> Result<McResult> {
+    let control_mean = asian::geometric_price(m, a)?;
+    config.validate()?;
+    let n = a.fixings;
+    let st = step(m, a.option.expiry / n as f64);
+    let df = m.discount(a.option.expiry);
+    Ok(run(config, control_mean, || {
+        let mut z = vec![0.0; n];
+        move |rng: &mut Rng| {
+            z.iter_mut().for_each(|z| *z = rng.normal());
+            antithetic(&z, |z| {
+                let (mut x, mut sum, mut log_sum) = (0.0, 0.0, 0.0);
+                for z in z {
+                    x += st.drift + st.sd * z;
+                    sum += x.exp();
+                    log_sum += x;
+                }
+                let arithmetic = m.spot * sum / n as f64;
+                let geometric = m.spot * (log_sum / n as f64).exp();
+                let control = df * a.option.payoff(geometric);
+                match a.averaging {
+                    Averaging::Arithmetic => (df * a.option.payoff(arithmetic), control),
+                    // Its own control would be exact, so report plain sampling.
+                    Averaging::Geometric => (control, 0.0),
+                }
+            })
+        }
+    }))
+}
+
+/// Barrier option with continuous monitoring, using the vanilla option as the
+/// control.
+///
+/// Between two simulated points the path may still have touched the barrier.
+/// The chance of that is known exactly for a Brownian bridge, so each path is
+/// weighted by its survival probability instead of being checked only at the
+/// steps. That removes the discretisation bias; only the discounting of a
+/// rebate paid on touching still depends on the step size.
+pub fn barrier(m: &Market, b: &Barrier, config: &McConfig) -> Result<McResult> {
+    b.validate(m)?;
+    config.validate()?;
+    let n = config.steps;
+    let dt = b.option.expiry / n as f64;
+    let st = step(m, dt);
+    let df = m.discount(b.option.expiry);
+    let start = (m.spot / b.level).ln().abs();
+    let side = if b.barrier.is_down() { 1.0 } else { -1.0 };
+    let var = st.sd * st.sd;
+    Ok(run(config, price_unchecked(m, &b.option), || {
+        let mut z = vec![0.0; n];
+        move |rng: &mut Rng| {
+            z.iter_mut().for_each(|z| *z = rng.normal());
+            antithetic(&z, |z| {
+                // Distance from the barrier in log-spot, positive while alive.
+                let mut distance = start;
+                let mut alive = 1.0;
+                let mut touch_pv = 0.0;
+                for (i, z) in z.enumerate() {
+                    let next = distance + side * (st.drift + st.sd * z);
+                    let survive = if alive == 0.0 || next <= 0.0 {
+                        0.0
+                    } else {
+                        -(-2.0 * distance * next / var).exp_m1()
+                    };
+                    touch_pv += alive * (1.0 - survive) * m.discount((i as f64 + 0.5) * dt);
+                    alive *= survive;
+                    distance = next;
+                }
+                let s = b.level * (side * distance).exp();
+                let vanilla = df * b.option.payoff(s);
+                let value = if b.barrier.is_out() {
+                    vanilla * alive + b.rebate * touch_pv
+                } else {
+                    vanilla * (1.0 - alive) + b.rebate * df * alive
+                };
+                (value, vanilla)
+            })
+        }
+    }))
+}
+
+const BASIS: usize = 4;
+
+fn basis(moneyness: f64) -> [f64; BASIS] {
+    let x = moneyness - 1.0;
+    [1.0, x, x * x, x * x * x]
+}
+
+/// American option by least-squares Monte Carlo (Longstaff and Schwartz, 2001).
+///
+/// The exercise rule is fitted on one set of paths (a quarter of the budget)
+/// and valued on a fresh set. The estimate is then the value of a rule somebody
+/// could actually follow, so it is biased low if at all, never high by
+/// overfitting. The matching European option is the control.
+pub fn american(m: &Market, o: &Vanilla, config: &McConfig) -> Result<McResult> {
+    m.validate()?;
+    o.validate()?;
+    config.validate()?;
+    positive("vol", m.vol)?;
+    positive("expiry", o.expiry)?;
+    let n = config.steps;
+    let dt = o.expiry / n as f64;
+    let st = step(m, dt);
+    let df = m.discount(dt);
+    let rule = fit_exercise_rule(m, o, config, &st, df);
+
+    let valuation = McConfig {
+        paths: config.paths - config.paths / 4,
+        ..*config
+    };
+    let european = price_unchecked(m, o);
+    let mut result = run(&valuation, european, || {
+        let mut z = vec![0.0; n];
+        let rule = &rule;
+        let st = &st;
+        move |rng: &mut Rng| {
+            z.iter_mut().for_each(|z| *z = rng.normal());
+            antithetic(&z, |z| {
+                let mut x = 0.0;
+                for (i, z) in z.enumerate() {
+                    x += st.drift + st.sd * z;
+                    let s = m.spot * x.exp();
+                    let now = o.payoff(s);
+                    let stop = i + 1 == n
+                        || (now > 0.0
+                            && rule[i].is_some_and(|c| {
+                                let hold: f64 =
+                                    basis(s / o.strike).iter().zip(c).map(|(b, c)| b * c).sum();
+                                now >= hold * o.strike
+                            }));
+                    if stop {
+                        let t = (i + 1) as f64 * dt;
+                        let left = Vanilla {
+                            expiry: (o.expiry - t).max(0.0),
+                            ..*o
+                        };
+                        // The discounted European price is a martingale, so
+                        // stopping it early leaves its mean unchanged.
+                        let control = if i + 1 == n {
+                            now
+                        } else {
+                            price_unchecked(&m.with_spot(s), &left)
+                        };
+                        let pv = m.discount(t);
+                        return (pv * now, pv * control);
+                    }
+                }
+                unreachable!("the last step always stops")
+            })
+        }
+    });
+    result.paths = config.paths;
+    result.price = result.price.max(o.payoff(m.spot));
+    Ok(result)
+}
+
+/// Regression coefficients of the continuation value (in units of the strike)
+/// after each step, or `None` where too few paths are in the money.
+fn fit_exercise_rule(
+    m: &Market,
+    o: &Vanilla,
+    config: &McConfig,
+    st: &Step,
+    df: f64,
+) -> Vec<Option<[f64; BASIS]>> {
+    let n = config.steps;
+    let pairs = (config.paths / 8).max(50);
+    let mut rng = Rng::new(config.seed ^ 0x5bd1_e995_9e37_79b9);
+    let mut logs = vec![0.0; pairs * 2];
+    // spots[i] holds every path after step i + 1.
+    let spots: Vec<Vec<f64>> = (0..n)
+        .map(|_| {
+            for pair in logs.chunks_exact_mut(2) {
+                let z = rng.normal();
+                pair[0] += st.drift + st.sd * z;
+                pair[1] += st.drift - st.sd * z;
+            }
+            logs.iter().map(|x| m.spot * x.exp()).collect()
+        })
+        .collect();
+
+    let mut rule = vec![None; n];
+    let mut cash: Vec<f64> = spots[n - 1].iter().map(|&s| o.payoff(s)).collect();
+    for i in (0..n - 1).rev() {
+        cash.iter_mut().for_each(|c| *c *= df);
+        let mut xtx = [[0.0; BASIS]; BASIS];
+        let mut xty = [0.0; BASIS];
+        let mut in_the_money = 0;
+        for (&s, &c) in spots[i].iter().zip(&cash) {
+            if o.payoff(s) > 0.0 {
+                in_the_money += 1;
+                let row = basis(s / o.strike);
+                for j in 0..BASIS {
+                    xty[j] += row[j] * c / o.strike;
+                    for k in 0..BASIS {
+                        xtx[j][k] += row[j] * row[k];
+                    }
+                }
+            }
+        }
+        if in_the_money < 10 * BASIS {
+            continue;
+        }
+        let Some(coefficients) = solve(xtx, xty) else {
+            continue;
+        };
+        rule[i] = Some(coefficients);
+        for (&s, c) in spots[i].iter().zip(cash.iter_mut()) {
+            let now = o.payoff(s);
+            if now > 0.0 {
+                let hold: f64 = basis(s / o.strike)
+                    .iter()
+                    .zip(coefficients)
+                    .map(|(b, c)| b * c)
+                    .sum();
+                if now >= hold * o.strike {
+                    *c = now;
+                }
+            }
+        }
+    }
+    rule
+}

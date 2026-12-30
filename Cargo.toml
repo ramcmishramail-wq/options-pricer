@@ -1,0 +1,23 @@
+[package]
+name = "options-pricer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Option pricing with no dependencies: Black-Scholes, trees, finite differences, Monte Carlo, Heston, Greeks and implied volatility"
+license = "MIT"
+repository = "https://github.com/ramcmishramail-wq/options-pricer"
+keywords = ["options", "finance", "black-scholes", "monte-carlo", "heston"]
+categories = ["finance", "mathematics", "command-line-utilities"]
+
+[lib]
+name = "options_pricer"
+
+[[bin]]
+name = "optpricer"
+path = "src/bin/optpricer.rs"
+
+[dependencies]
+
+# The numerical tests are slow without optimisation.
+[profile.test]
+opt-level = 3
