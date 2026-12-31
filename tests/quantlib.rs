@@ -8,7 +8,8 @@ use options_pricer::black_scholes::{self, DigitalPayout};
 use options_pricer::finite_difference::{self, solve_with_dividends, CashDividend, Grid};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    heston, monte_carlo, HestonParams, Market, McConfig, OptionKind, Style, Vanilla,
+    bates, heston, monte_carlo, BatesParams, HestonParams, Jumps, Market, McConfig, OptionKind,
+    Style, Vanilla,
 };
 use std::collections::HashMap;
 
@@ -45,6 +46,16 @@ impl Case {
             },
             strike: self.number("strike"),
             expiry: self.number("days") / 365.0,
+        }
+    }
+
+    fn heston(&self) -> HestonParams {
+        HestonParams {
+            v0: self.number("v0"),
+            kappa: self.number("kappa"),
+            theta: self.number("theta"),
+            xi: self.number("xi"),
+            rho: self.number("rho"),
         }
     }
 
@@ -219,17 +230,28 @@ fn asians() {
 fn heston() {
     let mut gaps = Gaps::default();
     for c in cases("heston") {
-        let params = HestonParams {
-            v0: c.number("v0"),
-            kappa: c.number("kappa"),
-            theta: c.number("theta"),
-            xi: c.number("xi"),
-            rho: c.number("rho"),
-        };
-        let price = heston::price(&c.market(), &params, &c.option()).unwrap();
+        let price = heston::price(&c.market(), &c.heston(), &c.option()).unwrap();
         gaps.add((price - c.number("price")) / c.scale(), &c);
     }
     gaps.check("Heston", 1e-9);
+}
+
+#[test]
+fn bates() {
+    let mut gaps = Gaps::default();
+    for c in cases("bates") {
+        let params = BatesParams {
+            heston: c.heston(),
+            jumps: Jumps {
+                per_year: c.number("per_year"),
+                mean: c.number("mean"),
+                spread: c.number("spread"),
+            },
+        };
+        let price = bates::price(&c.market(), &params, &c.option()).unwrap();
+        gaps.add((price - c.number("price")) / c.scale(), &c);
+    }
+    gaps.check("Bates", 1e-9);
 }
 
 #[test]

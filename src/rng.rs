@@ -63,6 +63,26 @@ impl Rng {
         (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
     }
 
+    /// How many of the events happen that come at random, `mean` of them on average.
+    pub fn poisson(&mut self, mean: f64) -> usize {
+        // Times between events are exponential, so their sum passes the mean when a
+        // product of uniforms falls below exp(-mean). Many are counted in parts,
+        // because that number could become too small to represent.
+        let mut count = 0;
+        let mut left = mean;
+        while left > 0.0 {
+            let part = left.min(500.0);
+            let end = (-part).exp();
+            let mut product = self.uniform();
+            while product > end {
+                product *= self.uniform();
+                count += 1;
+            }
+            left -= part;
+        }
+        count
+    }
+
     /// Standard normal deviate (Marsaglia's polar method).
     pub fn normal(&mut self) -> f64 {
         if let Some(z) = self.spare.take() {
@@ -115,6 +135,27 @@ mod tests {
         }
         for (got, want) in m.iter().zip([0.0, 1.0, 0.0, 3.0]) {
             assert!((got - want).abs() < 0.03, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn poisson_moments() {
+        // The mean and the variance of the counts are both the expected number. The
+        // last one is counted in parts.
+        let mut rng = Rng::new(9);
+        for expected in [0.0, 0.05, 3.0, 40.0, 1200.0] {
+            let n = 20_000;
+            let counts: Vec<f64> = (0..n).map(|_| rng.poisson(expected) as f64).collect();
+            let mean = counts.iter().sum::<f64>() / n as f64;
+            let variance = counts.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / n as f64;
+            let error = (expected / n as f64).sqrt();
+            assert!((mean - expected).abs() <= 4.0 * error, "{expected}: {mean}");
+            // The variance of the squares is expected + 2 expected².
+            let error = ((expected + 2.0 * expected * expected) / n as f64).sqrt();
+            assert!(
+                (variance - expected).abs() <= 4.0 * error,
+                "{expected}: {variance}"
+            );
         }
     }
 

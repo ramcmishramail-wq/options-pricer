@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Models whose price can jump: Merton's, in the `merton` module, and Bates', which adds jumps to Heston's, in `bates`. Prices, volatilities, simulation and fits to quotes for both, and Greeks and the chances of final prices for Merton's.
+- Fits to quotes are twice as fast. Where the quotes leave a parameter open, such as the long-run variance when there is one expiry, it now stays near a usual value.
+- `VolQuote` and `Calibration` have moved from the `heston` module to the root of the library, as all three models share them.
 - The page's script and the command-line tool are split into smaller files. Both do the same as before.
 
 ## 0.7.0 (2026-12-31)

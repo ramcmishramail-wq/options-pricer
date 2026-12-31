@@ -3,6 +3,7 @@
 use crate::math::solve;
 use crate::types::Result;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Fit<const N: usize> {
     pub x: [f64; N],
     /// Root-mean-square residual.
@@ -10,32 +11,51 @@ pub(crate) struct Fit<const N: usize> {
     pub iterations: usize,
 }
 
+/// The best fit that a search from one of these starts finds. `None` only if there
+/// are no starts.
+pub(crate) fn best_of<const N: usize>(
+    starts: &[[f64; N]],
+    limit: usize,
+    residuals: impl Fn(&[[f64; N]]) -> Result<Vec<Vec<f64>>>,
+) -> Result<Option<Fit<N>>> {
+    let mut best: Option<Fit<N>> = None;
+    for &start in starts {
+        let found = least_squares(start, limit, &residuals)?;
+        if best.map_or(true, |b| found.rmse < b.rmse) {
+            best = Some(found);
+        }
+    }
+    Ok(best)
+}
+
 /// Minimises the sum of squared residuals from `x`, with a numerical Jacobian
-/// and no more than `limit` steps. An error from `residuals` at a trial point
-/// only shortens the step.
+/// and no more than `limit` steps.
+///
+/// `residuals` gets several points at once, which can save work when they are close
+/// to each other. An error from it at a trial point only shortens the step.
 pub(crate) fn least_squares<const N: usize>(
     mut x: [f64; N],
     limit: usize,
-    residuals: impl Fn(&[f64; N]) -> Result<Vec<f64>>,
+    residuals: impl Fn(&[[f64; N]]) -> Result<Vec<Vec<f64>>>,
 ) -> Result<Fit<N>> {
     const BUMP: f64 = 1e-5;
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    let mut r = residuals(&x)?;
+    let mut r = residuals(&[x])?.remove(0);
     let mut cost = dot(&r, &r);
     let mut damping = 1e-3;
     let mut iterations = 0;
     'outer: while iterations < limit {
         iterations += 1;
-        let mut columns = Vec::with_capacity(N);
-        for j in 0..N {
-            let mut bumped = x;
-            bumped[j] += BUMP;
-            let column: Vec<f64> = residuals(&bumped)?
-                .iter()
-                .zip(&r)
-                .map(|(up, r)| (up - r) / BUMP)
-                .collect();
-            columns.push(column);
+        let bumped: [[f64; N]; N] = std::array::from_fn(|i| {
+            let mut x = x;
+            x[i] += BUMP;
+            x
+        });
+        let mut columns = residuals(&bumped)?;
+        for column in &mut columns {
+            for (up, r) in column.iter_mut().zip(&r) {
+                *up = (*up - r) / BUMP;
+            }
         }
         loop {
             let mut a = [[0.0; N]; N];
@@ -51,7 +71,7 @@ pub(crate) fn least_squares<const N: usize>(
             let step = solve(a, b).map(|s| s.map(|v| v.clamp(-1.0, 1.0)));
             let trial = step.and_then(|step| {
                 let candidate = std::array::from_fn(|i| x[i] + step[i]);
-                let r = residuals(&candidate).ok()?;
+                let r = residuals(&[candidate]).ok()?.remove(0);
                 Some((candidate, step, r))
             });
             if let Some((candidate, step, new_r)) = trial {

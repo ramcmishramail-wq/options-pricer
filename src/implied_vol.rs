@@ -4,7 +4,7 @@ use crate::american;
 use crate::black_scholes::price_unchecked;
 use crate::math::norm_pdf;
 use crate::tree::{self, TreeKind};
-use crate::types::{positive, Market, OptionKind, PricingError, Result, Style, Vanilla};
+use crate::types::{invalid, positive, Market, OptionKind, PricingError, Result, Style, Vanilla};
 
 /// Implied volatility of a European option. The `vol` field of `m` is ignored.
 ///
@@ -93,6 +93,33 @@ pub fn european(m: &Market, o: &Vanilla, quote: f64) -> Result<f64> {
     Err(PricingError::NoConvergence {
         method: "implied volatility",
     })
+}
+
+/// The volatility that gives the same price as another model does. `price` gets the
+/// contract to price.
+pub(crate) fn of_model(
+    m: &Market,
+    o: &Vanilla,
+    price: impl Fn(&Vanilla) -> Result<f64>,
+) -> Result<f64> {
+    // Work with the out-of-the-money option, where the price is all time value.
+    let kind = if o.strike >= m.forward(o.expiry) {
+        OptionKind::Call
+    } else {
+        OptionKind::Put
+    };
+    let otm = Vanilla { kind, ..*o };
+    let value = price(&otm)?;
+    // Integrals are accurate to about 1e-13 of the spot. Below this there are too
+    // few correct digits left to say anything about the volatility.
+    if value < 1e-10 * (m.spot * o.strike).sqrt() {
+        return Err(invalid(
+            "strike",
+            o.strike,
+            "closer to the forward, as the option is worth almost nothing",
+        ));
+    }
+    european(m, &otm, value)
 }
 
 /// Implied volatility of an American option. The `vol` field of `m` is ignored.

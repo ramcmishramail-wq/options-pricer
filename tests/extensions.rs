@@ -2,10 +2,12 @@
 
 use options_pricer::finite_difference::{self, solve_with_dividends, CashDividend, Grid};
 use options_pricer::hedging::{simulate, HedgePlan};
-use options_pricer::heston::{self, VolQuote};
+use options_pricer::heston;
 use options_pricer::rng::Rng;
 use options_pricer::surface::{Arbitrage, Slice, Surface, Svi};
-use options_pricer::{black_scholes, HestonParams, Market, McConfig, OptionKind, Style, Vanilla};
+use options_pricer::{
+    black_scholes, HestonParams, Market, McConfig, OptionKind, Style, Vanilla, VolQuote,
+};
 
 fn close(got: f64, want: f64, tol: f64, what: &str) {
     assert!((got - want).abs() <= tol, "{what}: got {got}, want {want}");

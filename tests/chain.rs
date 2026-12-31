@@ -1,11 +1,11 @@
 //! Which quotes a volatility curve should follow, and which it should not.
 
 use options_pricer::chain::{self, Quote, Verdict};
-use options_pricer::heston::{self, VolQuote};
+use options_pricer::heston;
 use options_pricer::parity::Parity;
 use options_pricer::rng::Rng;
 use options_pricer::surface::Surface;
-use options_pricer::{black_scholes, HestonParams, Market, OptionKind, Vanilla};
+use options_pricer::{black_scholes, HestonParams, Market, OptionKind, Vanilla, VolQuote};
 
 /// Calls and puts from a Heston model, rounded to `tick`.
 fn quotes(m: &Market, strikes: &[f64], expiry: f64, tick: f64) -> Vec<Quote> {

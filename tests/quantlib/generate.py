@@ -180,6 +180,7 @@ def asian(c):
 
 
 HESTON = ["v0", "kappa", "theta", "xi", "rho"]
+JUMPS = ["per_year", "mean", "spread"]
 
 
 def heston_case(rng):
@@ -204,6 +205,33 @@ def heston(c):
         )
     )
     engine = ql.AnalyticHestonEngine(model, 1e-13, 1_000_000)
+    option = ql.VanillaOption(payoff(c), european_exercise(c))
+    return {"price": value(option, engine)}
+
+
+def bates_case(rng):
+    return heston_case(rng) | {
+        "days": rng.randint(2, 730),
+        "per_year": round(math.exp(rng.uniform(-3, 3)), 3),
+        "mean": round(rng.uniform(-0.4, 0.3), 3),
+        "spread": round(rng.uniform(0.01, 0.4), 3),
+    }
+
+
+def bates(c):
+    log_mean = math.log(1 + c["mean"]) - c["spread"] ** 2 / 2
+    model = ql.BatesModel(
+        ql.BatesProcess(
+            curve(c["rate"]),
+            curve(c["dividend"]),
+            quote(c["spot"]),
+            *(c[name] for name in HESTON),
+            c["per_year"],
+            log_mean,
+            c["spread"],
+        )
+    )
+    engine = ql.BatesEngine(model, 1e-13, 1_000_000)
     option = ql.VanillaOption(payoff(c), european_exercise(c))
     return {"price": value(option, engine)}
 
@@ -244,6 +272,7 @@ PRODUCTS = {  # name: random case, pricer, input columns
     "digital": (digital_case, digital, MARKET + CONTRACT),
     "asian": (asian_case, asian, MARKET + CONTRACT + ["fixings"]),
     "heston": (heston_case, heston, MARKET[:3] + HESTON + CONTRACT),
+    "bates": (bates_case, bates, MARKET[:3] + HESTON + JUMPS + CONTRACT),
     "dividends": (dividends_case, dividends, MARKET + CONTRACT + ["style", "cash"]),
 }
 

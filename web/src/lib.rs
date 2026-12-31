@@ -10,13 +10,13 @@ use options_pricer::american::{self, American};
 use options_pricer::chain::{self, Quote, Verdict};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
-use options_pricer::heston::VolQuote;
 use options_pricer::parity::{self, Parity};
 use options_pricer::portfolio::{self, Book, Change, Holding};
 use options_pricer::strategy::{Instrument, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
+use options_pricer::VolQuote;
 use options_pricer::{
     black_scholes, heston, implied_vol, monte_carlo, vol_index, ForwardCurve, HestonParams, Market,
     McConfig, OptionKind, PricingError, Style, Vanilla,

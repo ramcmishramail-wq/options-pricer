@@ -12,10 +12,10 @@
 //! volatility.
 
 use crate::black_scholes;
-use crate::heston::VolQuote;
+use crate::calibration::VolQuote;
 use crate::math::{norm_cdf, norm_pdf, quantile};
 use crate::monte_carlo::{run, McConfig, McResult};
-use crate::optimize::least_squares;
+use crate::optimize::best_of;
 use crate::rng::Rng;
 use crate::types::{
     finite, invalid, non_negative, positive, ForwardCurve, Market, OptionKind, PricingError,
@@ -197,15 +197,13 @@ impl<'a> Goal<'a> {
     /// The best curve that a search from one of these starts finds.
     fn search(&self, starts: &[Search], steps: usize) -> Result<Fitted> {
         let decode = |x: &Search| Svi::decode(x, self.sharpest);
-        let mut best: Option<(f64, Search)> = None;
-        for &start in starts {
-            let fit = least_squares(start, steps, |x| Ok(self.misses(&decode(x))))?;
-            if best.map_or(true, |(rmse, _)| fit.rmse < rmse) {
-                best = Some((fit.rmse, fit.x));
-            }
-        }
-        let (_, end) =
-            best.ok_or_else(|| invalid("number of quotes", 0.0, "at least 5 for each expiry"))?;
+        let misses = |x: &Search| self.misses(&decode(x));
+        let best = best_of(starts, steps, |points| {
+            Ok(points.iter().map(misses).collect())
+        })?;
+        let end = best
+            .ok_or_else(|| invalid("number of quotes", 0.0, "at least 5 for each expiry"))?
+            .x;
         let svi = decode(&end);
         let sum = |part: &dyn Fn(&Target) -> f64| -> f64 {
             self.targets.iter().map(|t| part(t).powi(2)).sum()

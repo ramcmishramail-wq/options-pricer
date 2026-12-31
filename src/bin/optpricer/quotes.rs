@@ -4,10 +4,10 @@ use crate::args::{parse_time, Args};
 use crate::text::{fixed, percent, say};
 use crate::{read_file, CliResult};
 use options_pricer::chain::{self, Verdict};
-use options_pricer::heston::VolQuote;
 use options_pricer::parity::{self, Parity};
 use options_pricer::surface::Surface;
 use options_pricer::table::{self, Source, Table};
+use options_pricer::VolQuote;
 use options_pricer::{ForwardCurve, Market, Vanilla};
 use std::fmt::Write as _;
 

@@ -6,7 +6,7 @@ use options_pricer::asian::{self, Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::black_scholes::{self, digital, DigitalPayout};
 use options_pricer::finite_difference::{self, Grid};
-use options_pricer::heston::{self, VolQuote};
+use options_pricer::heston;
 use options_pricer::implied_vol;
 use options_pricer::math::norm_pdf;
 use options_pricer::monte_carlo;
@@ -14,7 +14,7 @@ use options_pricer::rng::Rng;
 use options_pricer::strategy::{Instrument, Leg, Strategy};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    HestonParams, Market, McConfig, McResult, OptionKind, PricingError, Style, Vanilla,
+    HestonParams, Market, McConfig, McResult, OptionKind, PricingError, Style, Vanilla, VolQuote,
 };
 
 fn close(got: f64, want: f64, tol: f64, what: &str) {

@@ -5,8 +5,9 @@ use crate::quotes::Chain;
 use crate::text::{in_days, percent, say, typed};
 use crate::CliResult;
 use options_pricer::chain::{self, Verdict};
-use options_pricer::heston::{self, VolQuote};
+use options_pricer::heston;
 use options_pricer::surface::Arbitrage;
+use options_pricer::VolQuote;
 use options_pricer::{vol_index, Vanilla};
 use std::fmt::Write as _;
 

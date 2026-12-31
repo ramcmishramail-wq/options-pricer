@@ -1,12 +1,11 @@
 //! Positions opened at quoted prices and judged by a fitted smile.
 
 use options_pricer::chain::{self, Quote};
-use options_pricer::heston::VolQuote;
 use options_pricer::rng::Rng;
 use options_pricer::strategy::{Instrument, Leg, Strategy};
 use options_pricer::surface::{Slice, Surface, Svi};
 use options_pricer::{
-    black_scholes, heston, HestonParams, Market, OptionKind, PricingError, Vanilla,
+    black_scholes, heston, HestonParams, Market, OptionKind, PricingError, Vanilla, VolQuote,
 };
 
 fn close(got: f64, want: f64, tolerance: f64, what: &str) {

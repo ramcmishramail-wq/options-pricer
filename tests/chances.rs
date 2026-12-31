@@ -1,8 +1,8 @@
 //! The chances that option prices give to each final share price.
 
-use options_pricer::heston::{self, VolQuote};
+use options_pricer::heston;
 use options_pricer::surface::{Slice, Surface, Svi};
-use options_pricer::{black_scholes, HestonParams, Market, Vanilla};
+use options_pricer::{black_scholes, HestonParams, Market, Vanilla, VolQuote};
 
 const MARKET: Market = Market {
     spot: 100.0,

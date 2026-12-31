@@ -152,7 +152,7 @@ pub fn norm_inv(p: f64) -> f64 {
     x - u / (1.0 + 0.5 * x * u)
 }
 
-/// A complex number with just the operations the Heston model needs.
+/// A complex number with just the operations that characteristic functions need.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Complex {
     pub re: f64,
@@ -160,6 +160,7 @@ pub struct Complex {
 }
 
 impl Complex {
+    pub const ZERO: Complex = Complex { re: 0.0, im: 0.0 };
     pub const ONE: Complex = Complex { re: 1.0, im: 0.0 };
 
     pub fn new(re: f64, im: f64) -> Self {

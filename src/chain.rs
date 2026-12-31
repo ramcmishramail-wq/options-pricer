@@ -1,6 +1,6 @@
 //! Turning a chain of option quotes into a volatility smile.
 
-use crate::heston::{VolQuote, VOL_DETAIL};
+use crate::calibration::{VolQuote, VOL_DETAIL};
 use crate::implied_vol;
 use crate::math::quantile;
 use crate::parity;
