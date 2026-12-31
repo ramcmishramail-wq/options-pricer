@@ -12,10 +12,6 @@ categories = ["finance", "mathematics", "command-line-utilities"]
 [lib]
 name = "options_pricer"
 
-[[bin]]
-name = "optpricer"
-path = "src/bin/optpricer.rs"
-
 [dependencies]
 
 [workspace]

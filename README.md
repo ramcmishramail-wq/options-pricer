@@ -351,11 +351,14 @@ This is a learning and research project, not investment advice.
 | Path | Contents |
 |---|---|
 | `src/` | the library, one module per method |
-| `src/bin/optpricer.rs` | the command-line tool |
+| `src/bin/optpricer/` | the command-line tool |
 | `docs/methods.md` | the maths behind each method |
 | `examples/` | quickstart, timings, and the scripts behind the charts and sample data |
 | `tests/` | published values, cross-checks and command-line tests |
-| `web/` | the page, and the bindings that connect it to the library |
+| `web/js/` | the page, with one file for each view |
+| `web/src/` | the bindings that connect the page to the library |
+
+[CHANGELOG.md](CHANGELOG.md) lists what each version added.
 
 ## References
 
