@@ -16,14 +16,7 @@
 //             both get smaller where many stand side by side
 //   everyRow  whether the table lists every row, rather than a dozen of them
 
-export function element(name, attributes = {}, ...children) {
-  const node = document.createElement(name);
-  for (const [key, value] of Object.entries(attributes)) {
-    if (value != null && value !== false) node.setAttribute(key, value);
-  }
-  node.append(...children);
-  return node;
-}
+import { element } from "./page.js";
 
 function shape(name, attributes, text = "") {
   const node = document.createElementNS("http://www.w3.org/2000/svg", name);

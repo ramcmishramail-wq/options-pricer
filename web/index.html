@@ -11,6 +11,27 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Libre+Caslon+Text&display=swap">
 <link rel="stylesheet" href="style.css">
+<!-- Fetched together, instead of each after the one that asks for it. -->
+<link rel="preload" href="options_pricer.wasm" as="fetch" crossorigin>
+<link rel="modulepreload" href="js/chain.js">
+<link rel="modulepreload" href="js/chart.js">
+<link rel="modulepreload" href="js/fields.js">
+<link rel="modulepreload" href="js/opening.js">
+<link rel="modulepreload" href="js/page.js">
+<link rel="modulepreload" href="js/positions.js">
+<link rel="modulepreload" href="js/pricer.js">
+<link rel="modulepreload" href="js/running.js">
+<link rel="modulepreload" href="js/state.js">
+<link rel="modulepreload" href="js/words.js">
+<link rel="modulepreload" href="js/views/hedging.js">
+<link rel="modulepreload" href="js/views/methods.js">
+<link rel="modulepreload" href="js/views/option.js">
+<link rel="modulepreload" href="js/views/portfolio.js">
+<link rel="modulepreload" href="js/views/quotes-curves.js">
+<link rel="modulepreload" href="js/views/quotes-position.js">
+<link rel="modulepreload" href="js/views/quotes.js">
+<link rel="modulepreload" href="js/views/smile.js">
+<link rel="modulepreload" href="js/views/strategy.js">
 </head>
 <body>
 
@@ -254,6 +275,6 @@
   </div>
 </footer>
 
-<script type="module" src="app.js"></script>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { test } from "node:test";
-import { loadPricer, PricingError } from "./pricer.js";
+import { loadPricer, PricingError } from "./js/pricer.js";
 
 const file = (name) => readFile(new URL(name, import.meta.url));
 const pricer = await loadPricer(await file("options_pricer.wasm"));
@@ -379,6 +379,19 @@ test("refused inputs explain themselves", () => {
   assert.deepEqual(pricer.screen_chain(100, 0, NaN), []);
   refuses(() => pricer.read_book(100, 0, 0), /the header must be type,style/);
   refuses(() => pricer.book_risk(1, 0.01), /no book/);
+});
+
+test("the page asks for all its scripts at once", async () => {
+  // One that is missing in the list would load late, after the script that needs it.
+  const html = String(await file("index.html"));
+  const listed = [...html.matchAll(/modulepreload" href="(.+?)"/g)].map(
+    ([, name]) => name,
+  );
+  const names = await readdir(new URL("js", import.meta.url), { recursive: true });
+  const scripts = names
+    .filter((name) => name.endsWith(".js"))
+    .map((name) => `js/${name}`);
+  assert.deepEqual([...listed, "js/app.js"].sort(), scripts.sort());
 });
 
 const VIEWS = {
