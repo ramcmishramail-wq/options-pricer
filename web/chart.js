@@ -40,11 +40,15 @@ function textWidth(text, font = "13px Inter, system-ui, sans-serif") {
   return ruler.measureText(text).width;
 }
 
+/** The next round number: 1, 2, 2.5 or 5 with zeros. */
+export function roundStep(rough) {
+  const power = 10 ** Math.floor(Math.log10(rough));
+  return [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough * 0.999);
+}
+
 /** Round numbers from `min` to `max`, about `count` of them, as text. */
 function ticks({ min, max, format }, count) {
-  const rough = (max - min) / Math.max(1, count);
-  const power = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= rough * 0.999);
+  const step = roundStep((max - min) / Math.max(1, count));
   const near = (v) => Math.abs(v - Math.round(v)) < 1e-6;
   let digits = 0;
   while (digits < 9 && !near(step * 10 ** digits)) digits++;
@@ -59,6 +63,7 @@ function ticks({ min, max, format }, count) {
 export function draw(figure, spec) {
   figure.spec = spec;
   if (!figure.svg) build(figure);
+  figure.svg.setAttribute("aria-label", figure.querySelector("figcaption").textContent);
   figure.legend.replaceChildren(
     ...(spec.legend ?? []).map(({ name, color, area }) =>
       element(
@@ -75,11 +80,7 @@ export function draw(figure, spec) {
 
 function build(figure) {
   figure.legend = element("ul", { class: "legend" });
-  figure.svg = shape("svg", {
-    role: "img",
-    tabindex: 0,
-    "aria-label": figure.querySelector("figcaption").textContent,
-  });
+  figure.svg = shape("svg", { role: "img", tabindex: 0 });
   figure.tip = element("div", { class: "tip", role: "status", hidden: "" });
   figure.table = element(
     "details",

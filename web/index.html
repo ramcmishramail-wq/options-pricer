@@ -55,15 +55,12 @@
     <figure id="chart-smile" data-view="smile">
       <figcaption>Volatility implied by the model’s prices</figcaption>
     </figure>
-    <div data-view="quotes">
-      <ul class="legend">
-        <li><i class="dot"></i>Call</li>
-        <li><i class="dot ring"></i>Put</li>
-        <li id="spare-key"><i class="dot" style="background: var(--faint)"></i>In the money, not used</li>
-        <li id="wrong-key"><i class="dot" style="background: var(--loss)"></i>Looks wrong, not used</li>
-        <li><i style="--key: var(--gain)"></i>Fitted curve</li>
-      </ul>
-      <div id="chart-quotes" class="panels"></div>
+    <div class="ends" data-view="quotes">
+      <div id="end-expiry" class="choice many" role="radiogroup" aria-label="Expiry"></div>
+      <figure id="chart-ends"><figcaption></figcaption></figure>
+      <div class="fields" id="ends-fields"></div>
+      <p class="answer" id="ends-text"></p>
+      <p class="note" id="ends-note">This is what the prices of options imply, not a forecast. Protection costs extra, so they make a fall look more likely than it tends to be. <a href="https://github.com/ramcmishramail-wq/options-pricer/blob/main/docs/methods.md#chances-of-the-final-price">How it works</a></p>
     </div>
     <ol id="chart-methods" class="methods" data-view="methods"></ol>
   </div>
@@ -181,6 +178,18 @@
       <p class="note">The curves come from the Heston model, where volatility itself moves at random and drifts back to a long-run level. The share price is 100, with no interest or dividends.</p>
     </section>
 
+    <section data-view="quotes">
+      <h2>The volatility behind each price</h2>
+      <p id="curves-text"></p>
+      <ul class="legend">
+        <li><i class="dot"></i>Call</li>
+        <li><i class="dot ring"></i>Put</li>
+        <li id="spare-key"><i class="dot" style="background: var(--faint)"></i>In the money, not used</li>
+        <li id="wrong-key"><i class="dot" style="background: var(--loss)"></i>Looks wrong, not used</li>
+        <li><i style="--key: var(--gain)"></i>Fitted curve</li>
+      </ul>
+      <div id="chart-quotes" class="panels"></div>
+    </section>
     <div class="columns" data-view="quotes">
       <section>
         <h2>Price an option nobody quotes</h2>

@@ -1,4 +1,4 @@
-import { draw, element } from "./chart.js";
+import { draw, element, roundStep } from "./chart.js";
 import { loadPricer, PricingError } from "./pricer.js";
 
 const $ = (id) => document.getElementById(id);
@@ -44,6 +44,9 @@ const DEFAULTS = {
   chainDividend: null,
   gapStrike: null,
   gapDays: null,
+  endExpiry: 0,
+  endLow: null,
+  endHigh: null,
 };
 const state = { ...DEFAULTS };
 let view = "option";
@@ -266,6 +269,20 @@ const FIELDS = {
     tidy: (value) => value.toFixed(2),
     help: () => origin("chainDividend"),
   },
+  endLow: {
+    ...price,
+    slide: null,
+    label: "Between",
+    optional: true,
+    follow: () => likelyRange()[0],
+  },
+  endHigh: {
+    ...price,
+    slide: null,
+    label: "And",
+    optional: true,
+    follow: () => likelyRange()[1],
+  },
   gapStrike: {
     ...price,
     slide: null,
@@ -350,6 +367,7 @@ function addGrid() {
 function showInputs() {
   for (const [key, field] of Object.entries(FIELDS)) {
     const [input, slider] = [$(key), $(`${key}-slide`)];
+    if (input.closest("[data-view][hidden]")) continue;
     const text = current(field.label);
     input.closest(".field").hidden = !text;
     if (!text) continue;
@@ -373,7 +391,7 @@ function showInputs() {
   for (const [box, sample] of Object.entries(samples)) {
     if (document.activeElement !== $(box)) $(box).value = state[box] ?? sample;
   }
-  $("days-fields").hidden = !openChain().undated;
+  if (view === "quotes") $("days-fields").hidden = !openChain().undated;
 }
 
 function complain(key, problem) {
@@ -444,11 +462,17 @@ function precise(value) {
   return decimals(value, Math.min(7, 2 - Math.floor(Math.log10(size))));
 }
 
-/** A strike without needless decimals: 23,300 or 102.50. */
+/** A price without needless decimals: 23,300 or 102.50. */
 const level = (strike) =>
   Number.isInteger(strike) ? decimals(strike, 0) : money(strike);
 const percent = (value, digits = 1) => `${decimals(100 * value, digits)}%`;
 const percentAxis = (value, digits) => percent(value, Math.max(0, digits - 2));
+/** A chance in whole percents, except when it is almost none or certain. */
+const chance = (v) => {
+  if (v < 0.001) return "under 0.1%";
+  if (v > 0.999) return "over 99.9%";
+  return percent(v, v < 0.01 || v > 0.99 ? 1 : 0);
+};
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const sentence = (text) => text[0].toUpperCase() + text.slice(1) + ".";
 /** The library's reason for refusing an input. Any other error is a bug. */
@@ -1247,6 +1271,49 @@ function between(values, level) {
   return (values[next - 1] + (values[next] ?? values[0])) / 2;
 }
 
+/**
+ * The volatility behind each quote and the curves through them. There are none as
+ * long as the market is unknown.
+ */
+function fitChain() {
+  const { quotes, spot, rate, dividend, expiries } = openChain();
+  if (chain.fit || spot == null || spotGap() > 0.5) return chain.fit;
+  const market = [spot, rate / 100, dividend / 100];
+  rows(pricer.screen_chain(...market), 2).forEach(([vol, role], i) => {
+    const [used, spare, wrong] = [0, 1, 2].map((v) => v === role);
+    Object.assign(quotes[i], { vol, used, spare, wrong });
+  });
+  const [fitted, problem] = attempt(() => rows(pricer.fit_chain(...market), 2));
+  for (const quote of quotes) {
+    const { strike, years } = quote;
+    quote.fitted = problem ? NaN : pricer.surface_curve(years, strike, strike, 1)[1];
+  }
+  const curved = (fitted ?? []).map(([years]) => years);
+  chain.fit = {
+    problem,
+    curved,
+    thin: expiries.filter((years) => !curved.includes(years)),
+    gaps: problem ? [] : rows(pricer.surface_arbitrage(), 3),
+  };
+  return chain.fit;
+}
+
+/** The expiry that the main picture shows. */
+function endYears() {
+  const { curved } = fitChain();
+  return curved[Math.min(state.endExpiry, curved.length - 1)];
+}
+
+/** The final share prices with a tenth of the chances below and above, rounded. */
+function likelyRange() {
+  const [fit] = attempt(fitChain);
+  if (!fit || fit.problem) return [null, null];
+  const years = endYears();
+  const [low, high] = [0.1, 0.9].map((c) => pricer.surface_quantile(c, years)[0]);
+  const step = 10 ** Math.floor(Math.log10((high - low) / 20));
+  return [low, high].map((v) => Number((Math.round(v / step) * step).toPrecision(12)));
+}
+
 /** Whether nothing in the quotes tells how much of the forward price is dividends. */
 const guessesDividend = () =>
   openChain().expiries.length === 1 && state.chainSpot == null && state.chainRate == null;
@@ -1300,12 +1367,9 @@ class Question extends PricingError {
   }
 }
 
-function showQuotes() {
-  const { refused, undated, quotes, unpriced, spot, rate, dividend, ...rest } =
-    openChain();
-  const { parity, strikes, expiries } = rest;
-  $("chain-read").textContent = describeChain();
-  $("chain-read").classList.remove("error");
+/** Says what is missing or wrong before any curve can be drawn. */
+function askAboutChain() {
+  const { refused, undated, quotes, unpriced, spot } = openChain();
   if (refused) throw new PricingError(refused);
   if (undated && !state.chainDays) {
     throw new Question(
@@ -1332,33 +1396,24 @@ function showQuotes() {
       `the calls and puts point to about ${foundSpot()}, not ${level(spot)}`,
     );
   }
-
-  const market = [spot, rate / 100, dividend / 100];
-  rows(pricer.screen_chain(...market), 2).forEach(([vol, role], i) => {
-    const [used, spare, wrong] = [0, 1, 2].map((v) => v === role);
-    Object.assign(quotes[i], { vol, used, spare, wrong });
-  });
-  const good = quotes.filter((q) => Number.isFinite(q.vol));
-  if (!good.length) {
+  fitChain();
+  if (!quotes.some((q) => Number.isFinite(q.vol))) {
     throw new Question(
       "No volatility can be read from these prices",
       "check the share price and the time left",
     );
   }
-  const used = quotes.filter((q) => q.used);
+}
 
-  const [fitted, problem] = attempt(() => rows(pricer.fit_chain(...market), 2));
-  const gaps = problem ? [] : rows(pricer.surface_arbitrage(), 3);
-  for (const quote of quotes) {
-    const { strike, years } = quote;
-    quote.fitted = problem ? NaN : pricer.surface_curve(years, strike, strike, 1)[1];
-  }
-  const thin = expiries.filter((years) => !fitted?.some(([own]) => own === years));
-  const off = used
-    .filter((q) => !thin.includes(q.years))
-    .map((q) => 100 * Math.abs(q.vol - q.fitted))
-    .sort((a, b) => a - b);
+function showQuotes() {
+  $("chain-read").textContent = describeChain();
+  $("chain-read").classList.remove("error");
+  askAboutChain();
+  const { quotes, rate, dividend, parity } = openChain();
+  const { problem } = fitChain();
+
   // Volatility points between a call and its put, for the pair in the middle.
+  const good = quotes.filter((q) => Number.isFinite(q.vol));
   const twin = (q) =>
     good.find((p) => p.put && p.strike === q.strike && p.years === q.years);
   const apart = good
@@ -1368,24 +1423,125 @@ function showQuotes() {
   const typical = apart[Math.floor(apart.length / 2)] ?? 0;
   const best = parity && [parity.rate, parity.dividend].map((v) => percent(v, 2));
   const entered = [rate, dividend].map((v) => percent(v / 100, 2));
-  let summary = `The volatility behind each price, and a smooth curve ${
-    expiries.length > 1 ? "for each expiry" : "through them"
-  }.`;
-  if (typical > 0.5 && String(best) !== String(entered)) {
-    summary = `Calls and puts disagree by about ${decimals(typical, 1)} points of volatility.`;
-    if (best) {
-      summary += ` They agree best with an interest rate of ${best[0]} and a dividend yield of ${best[1]}.`;
+
+  if (problem) {
+    const count = plural(quotes.length, "quote");
+    headline(`${count} read, but no curve fits yet`, sentence(problem));
+  } else {
+    const years = endYears();
+    const count = quotes.filter((q) => q.used && q.years === years).length;
+    const [low, high] = likelyRange().map(level);
+    let summary = `Going by the prices of ${plural(count, "option")}, the chance to end in that range is 8 in 10. It is not a forecast.`;
+    if (typical > 0.5 && String(best) !== String(entered)) {
+      summary = `Calls and puts disagree by about ${decimals(typical, 1)} points of volatility.`;
+      if (best) {
+        summary += ` They agree best with an interest rate of ${best[0]} and a dividend yield of ${best[1]}.`;
+      }
     }
-  } else if (apart.length) {
-    summary += " Where a call and a put agree, the dot sits inside the ring.";
+    headline(`The market expects ${low} to ${high} in ${duration(years)}`, summary);
   }
-  headline(
-    problem
-      ? `${plural(quotes.length, "quote")} read, but no curve fits yet`
-      : `${expiries.length > 1 ? "The curves come" : "The curve comes"} within ${decimals(off[Math.ceil(0.9 * off.length) - 1], 2)} points of 9 quotes in 10`,
-    problem ? sentence(problem) : summary,
-  );
+  showEnds();
+  showCurves(good, apart.length > 0);
+  showChecks();
+  showGap();
   showRates(entered);
+}
+
+/** How likely each final share price is, as the curve for one expiry implies it. */
+function showEnds() {
+  const { spot, strikes } = openChain();
+  const { problem, curved } = fitChain();
+  const chips = $("end-expiry");
+  chips.hidden = curved.length < 2;
+  for (const id of ["chart-ends", "ends-fields", "ends-text", "ends-note"]) {
+    $(id).hidden = Boolean(problem);
+  }
+  if (problem) return;
+
+  const years = endYears();
+  const names = curved.map(duration);
+  if (chips.dataset.names !== String(names)) {
+    chips.dataset.names = names;
+    chips.replaceChildren();
+    addChoices("end-expiry", "endExpiry", Object.entries(names));
+  }
+  $(`endExpiry-${curved.indexOf(years)}`).checked = true;
+
+  const [low, high] = [read("endLow"), read("endHigh")].sort((a, b) => a - b);
+  const [least, most] = [0.005, 0.995].map((c) => pricer.surface_quantile(c, years)[0]);
+  const [first, last] = [Math.min(least, spot), Math.max(most, spot)];
+  const step = roundStep((last - first) / 45);
+  const from = Math.floor(first / step);
+  const edges = Array.from({ length: Math.ceil(last / step) - from + 1 }, (_, i) =>
+    Number(((from + i) * step).toPrecision(12)),
+  );
+  const below = (at) => (at > 0 ? pricer.surface_curve(years, at, at, 1)[2] : 0);
+  const chances = edges.map(below);
+  const steps = edges.slice(1).map((to, i) => {
+    return { from: edges[i], to, value: Math.max(0, chances[i + 1] - chances[i]) };
+  });
+  const name = ({ from, to }) => `${level(from)} to ${level(to)}`;
+  // A step that holds one of the two prices has two colours.
+  const bars = steps.flatMap(({ from, to, value }) => {
+    const cuts = [from, ...[low, high].filter((v) => v > from && v < to), to];
+    return cuts.slice(1).map((end, i) => ({
+      ...{ from: cuts[i], to: end, value },
+      color: cuts[i] >= low && end <= high ? "var(--gain)" : "var(--faint)",
+    }));
+  });
+  $("chart-ends").querySelector("figcaption").textContent =
+    `Chance of each final share price, in steps of ${level(step)}`;
+  draw($("chart-ends"), {
+    x: {
+      min: edges[0],
+      max: edges.at(-1),
+      label: `Share price in ${duration(years)}`,
+      format: decimals,
+    },
+    y: {
+      min: 0,
+      max: 1.12 * Math.max(...steps.map((s) => s.value)),
+      format: percentAxis,
+    },
+    legend: [
+      { name: "Between your two prices", color: "var(--gain)", area: true },
+      { name: "Outside", color: "var(--faint)", area: true },
+    ],
+    bars,
+    rules: [{ x: spot, label: "share price now" }],
+    rows: steps.map(({ from, to, value }, i) => [(from + to) / 2, value, chances[i]]),
+    columns: [
+      { name: "From", format: (v) => name(steps.find(({ to }) => to > v)) },
+      { name: "to end here", format: (v) => percent(v), mark: false },
+      { name: "to end lower", format: (v) => percent(Math.max(0, v)), mark: false },
+    ],
+    everyRow: true,
+  });
+
+  const [lower, upper] = [low, high].map(below);
+  const guess = low < strikes[0] || high > strikes.at(-1);
+  $("ends-text").textContent =
+    `The chance to end between ${level(low)} and ${level(high)} is ${chance(upper - lower)}. Below it is ${chance(lower)}, and above ${chance(1 - upper)}.` +
+    (guess ? " This reaches beyond the strikes quoted, so treat it as a guess." : "");
+}
+
+/** The volatility behind each price, and the curve for each expiry. */
+function showCurves(good, twins) {
+  const { quotes, strikes, expiries } = openChain();
+  const { problem, thin } = fitChain();
+  const used = quotes.filter((q) => q.used);
+  const notes = [];
+  if (!problem) {
+    const off = used
+      .filter((q) => !thin.includes(q.years))
+      .map((q) => 100 * Math.abs(q.vol - q.fitted))
+      .sort((a, b) => a - b);
+    const reach = decimals(off[Math.ceil(0.9 * off.length) - 1], 2);
+    const name = expiries.length > 1 ? "The curves come" : "The curve comes";
+    notes.push(`${name} within ${reach} points of volatility of 9 prices in 10.`);
+  }
+  if (twins) notes.push("Where a call and a put agree, the dot sits inside the ring.");
+  $("curves-text").textContent = notes.join(" ");
 
   // The axes span the quotes that count, and the curves through them. A wrong
   // price stretches them a little, or else it is only named in the list below.
@@ -1404,7 +1560,7 @@ function showQuotes() {
   const across = last - first || 0.1 * first;
   const [min, max] = [first - 0.04 * across, last + 0.04 * across];
   const curves = expiries.map((years) =>
-    problem ? [] : rows(pricer.surface_curve(years, min, max, 61), 2),
+    problem ? [] : rows(pricer.surface_curve(years, min, max, 61), 3),
   );
   const [least, most] = span(
     [...main.map((q) => q.vol), ...curves.flat().map(([, v]) => v)],
@@ -1459,17 +1615,15 @@ function showQuotes() {
   });
   $("spare-key").hidden = !shown.some((q) => q.spare);
   $("wrong-key").hidden = !shown.some((q) => q.wrong);
-
-  showChecks(gaps, thin, problem);
-  showGap(problem);
 }
 
 /**
  * Prices that look wrong, curves that offer free money, and expiries that are too
  * thin for a curve.
  */
-function showChecks(gaps, thin, problem) {
+function showChecks() {
   const { quotes, parity, expiries } = openChain();
+  const { problem, thin, gaps } = fitChain();
   const when = (years) => (expiries.length > 1 ? ` in ${duration(years)}` : "");
   const wrong = quotes.filter((q) => q.wrong);
   const checks = wrong.slice(0, 4).map(({ put, strike, years, price, vol, fitted }) => {
@@ -1519,8 +1673,8 @@ function showChecks(gaps, thin, problem) {
 }
 
 /** The price of an option that is not among the quotes. */
-function showGap(problem) {
-  if (problem) {
+function showGap() {
+  if (fitChain().problem) {
     $("gap-text").textContent = "This needs fitted curves.";
     return;
   }
@@ -1826,8 +1980,9 @@ function restore() {
 
 /** Puts other quotes in the box. They come with a market of their own. */
 function changeQuotes(text, days = null) {
-  for (const key of [...CHAIN, "gapStrike", "gapDays"]) state[key] = null;
-  Object.assign(state, { chain: text, chainDays: days });
+  const others = ["gapStrike", "gapDays", "endLow", "endHigh"];
+  for (const key of [...CHAIN, ...others]) state[key] = null;
+  Object.assign(state, { chain: text, chainDays: days, endExpiry: 0 });
   $("chain-expiry").value = $("chain-expiry-note").textContent = "";
   // An input that is being typed in would keep its old value.
   if (document.activeElement.id in FIELDS) document.activeElement.blur();
@@ -1928,6 +2083,7 @@ async function start() {
   addFields("book-fields", ["bookSpot", "bookRate", "bookDividend", "bookDays"]);
   addFields("days-fields", ["chainDays"]);
   addFields("quotes-fields", ["chainSpot", "chainRate", "chainDividend"]);
+  addFields("ends-fields", ["endLow", "endHigh"]);
   addFields("gap-fields", ["gapStrike", "gapDays"]);
   addGrid();
   for (const [name, values] of Object.entries(PRESETS)) {

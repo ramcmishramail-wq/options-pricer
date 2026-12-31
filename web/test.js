@@ -142,6 +142,15 @@ test("the sample quotes give a clean surface", async () => {
   assert.deepEqual(pricer.surface_arbitrage(), []);
   const [strike, vol] = pricer.surface_curve(0.25, 100, 100, 1);
   close(vol, screened[2 * 10], 2e-3, `volatility at ${strike}`);
+
+  // A bet that pays 1 below a level is a narrow put spread, grown by interest.
+  const put = (strike) => {
+    const [, vol] = pricer.surface_curve(0.25, strike, strike, 1);
+    return pricer.quote(1, 0, 100, strike, 0.25, vol, 0.04, 0.01)[0];
+  };
+  const chance = ((put(90.01) - put(89.99)) / 0.02) * Math.exp(0.04 * 0.25);
+  close(pricer.surface_curve(0.25, 90, 90, 1)[2], chance, 1e-5, "chance below 90");
+  close(pricer.surface_quantile(chance, 0.25)[0], 90, 1e-3, "level for that chance");
 });
 
 test("the table of an exchange needs only its expiry", async () => {
@@ -243,7 +252,7 @@ const VIEWS = {
   strategy: /This iron condor makes money between 90\.72 and 109\.28/,
   hedging: /Hedged daily, 9 results in 10 fall between .1\.\d\d and 0\.\d\d/,
   smile: /Low strikes carry 25% volatility, high strikes 14%/,
-  quotes: /The curves come within 0\.\d\d points of 9 quotes in 10/,
+  quotes: /^The market expects 87 to 113 in 3 months$/,
   methods: /Five methods agree to within 0\.00\d/,
 };
 const chrome = ["google-chrome", "chromium", "chromium-browser"].find(
@@ -308,9 +317,23 @@ test(
       assert.equal(headline, before.headline);
     });
 
+    await t.test("the chances follow the expiry and the two prices", async () => {
+      const year = await page.act("quotes", `click("#endExpiry-2")`);
+      assert.equal(year.headline, "The market expects 74 to 128 in 1 year");
+      assert.match(
+        year.text,
+        /between 74 and 128 is 80%\. Below it is 10%, and above 10%/,
+      );
+      const inputs = `type("endLow", 110); type("endHigh", 90)`;
+      const { headline, text } = await page.act("quotes", inputs);
+      assert.equal(headline, year.headline);
+      assert.match(text, /between 90 and 110 is 35%\. Below it is 25%, and above 40%\./);
+    });
+
     await t.test("the table of an exchange needs only its expiry", async () => {
       const sample = await page.act("quotes", `click("#sample-table")`);
-      assert.match(sample.headline, /^The curve comes within 0\.0\d points/);
+      assert.equal(sample.headline, "The market expects 22,900 to 25,200 in 1 month");
+      assert.match(sample.text, /within 0\.0\d points of volatility of 9 prices in 10/);
       assert.match(sample.text, /the 23,300 put looks old or wrong/);
       assert.match(sample.text, /the 24,900 call looks old or wrong/);
 
@@ -329,7 +352,7 @@ test(
       assert.equal(typo.headline, "Is the share price right?");
       assert.match(typo.text, /point to about 24,0\d0, not 2,400\./);
       const near = await page.act("quotes", `type("chainSpot", 24500)`);
-      assert.match(near.headline, /^The curve comes within/);
+      assert.match(near.headline, /^The market expects/);
       assert.match(near.text, /The quotes point to about 24,0\d0\./);
     });
 
@@ -340,7 +363,8 @@ test(
         const others = /^(call|put),(?!100,)\\d+,0\\.5,.*\\n/gm;
         type("chain", list.replace(others, "")); click("#use-rates")`,
       );
-      assert.match(headline, /^The curves come within/);
+      assert.equal(headline, "The market expects 87 to 113 in 3 months");
+      assert.match(text, /3 months\s+1 year\s+Chance of each final share price/);
       assert.match(text, /46 prices read/);
       assert.match(text, /Too few strikes for a curve of its own: 6 months/);
       assert.doesNotMatch(text, /old or wrong, so/);

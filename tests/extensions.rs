@@ -233,11 +233,27 @@ fn arbitrage_is_reported() {
         },
         rmse: 0.0,
     };
-    let found = Surface::from_slices(&m, vec![vogt]).unwrap().arbitrage(8.0);
+    let surface = Surface::from_slices(&m, vec![vogt]).unwrap();
+    let found = surface.arbitrage(8.0);
     assert!(
         matches!(found[..], [Arbitrage::Butterfly { .. }]),
         "{found:?}"
     );
+    // A curve fitted to quotes like these stays close, but offers no butterfly.
+    let quotes: Vec<VolQuote> = (0..=50)
+        .map(|i| {
+            let strike = 100.0 * (-1.5 + 0.06 * f64::from(i)).exp();
+            VolQuote {
+                strike,
+                expiry: 1.0,
+                vol: surface.vol(strike, 1.0).unwrap(),
+                error: 0.0,
+            }
+        })
+        .collect();
+    let fitted = Surface::fit(&m, &quotes).unwrap();
+    assert_eq!(fitted.arbitrage(8.0), vec![]);
+    assert!(fitted.slices()[0].rmse < 0.01, "{:?}", fitted.slices());
 
     // Falling total variance.
     let level = |expiry, a| Slice {

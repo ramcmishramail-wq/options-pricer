@@ -212,20 +212,24 @@ This is what the choice changes. Each line sums up 400 simulated option tables w
 
 | Time left | Least squares on all quotes | With the steps above |
 |---|---|---|
-| 7 days | 1.26 | 0.01 |
-| 30 days | 0.59 | 0.04 |
-| 91 days | 0.38 | 0.03 |
+| 7 days | 1.35 | 0.01 |
+| 30 days | 0.65 | 0.04 |
+| 91 days | 0.39 | 0.03 |
 | 1 year | 0.13 | 0.01 |
 
 [`tests/chain.rs`](../tests/chain.rs) has a small version of this experiment.
 
-**Butterfly arbitrage** means a negative probability somewhere. It is absent when
+**Butterfly arbitrage** means a negative probability somewhere: a butterfly spread, which can only pay out, would cost less than nothing. It is absent when
 
 ```math
 g(k) = \left(1 - \frac{k w'}{2w}\right)^2 - \frac{w'^2}{4}\left(\frac1w + \frac14\right) + \frac{w''}{2} \;\ge\; 0 .
 ```
 
-**Calendar arbitrage** is absent when $w$ never falls as $T$ grows at fixed $k$.
+The fitted curves obey this. The search checks $g$ across all strikes, and at least five standard deviations to both sides. A violation counts like a distance from the quotes, and counts for more until none is left. Two smaller rules complete it: the wings may not rise faster than $2|k|$ in the end (Lee), and the corner at the bottom may not be sharper than a tenth of a standard deviation.
+
+This matters most beyond the last strike, where no quote holds the curve. Take 26 quotes for one year with strikes from 75 to 125, and raise only the last volatility, by 0.3 points. Without the rule the best fit shoots up right behind that strike, and the chance to end below 150 comes out as 179%. With it the answer is 99.9%, which is right. Among 9,000 simulated tables with prices rounded to the usual steps, 350 curves had a hole of this kind before the rule and none has one now.
+
+**Calendar arbitrage** is absent when $w$ never falls as $T$ grows at fixed $k$. The library reports it but does not prevent it, because each expiry gets a curve of its own.
 
 **Local volatility** is the function of spot and time that reprices the whole surface (Dupire, in Gatheral's form):
 
@@ -234,6 +238,40 @@ g(k) = \left(1 - \frac{k w'}{2w}\right)^2 - \frac{w'^2}{4}\left(\frac1w + \frac1
 ```
 
 Both parts must be positive, so a surface with an arbitrage has no local volatility there, and the library returns an error instead of a number. The tests simulate the local-volatility model and recover the prices that the surface started from.
+
+## Chances of the final price
+
+Buy a put with strike $K + h$, sell one with strike $K$, and divide by $h$. For a small $h$ this is a bet that pays 1 if the spot ends below $K$. So the prices of puts contain the price of every such bet, and with them the chance of every final price (Breeden and Litzenberger):
+
+```math
+P(S_T < K) = e^{rT} \frac{\partial P}{\partial K} = N(-d_2) + \frac{w'(k)}{2\sqrt{w(k)}}\, n(d_2), \qquad
+d_2 = -\frac{k}{\sqrt{w(k)}} - \frac{\sqrt{w(k)}}{2} ,
+```
+
+where $w$ is the fitted curve, $k = \ln(K/F)$ and $n$ is the normal density. The chance per unit of price is
+
+```math
+p(K) = \frac{g(k)\, n(d_2)}{K \sqrt{w(k)}} ,
+```
+
+with the $g$ from above. That is why a curve with butterfly arbitrage cannot be right.
+
+**The second term.** It is tempting to stop at $N(-d_2)$ with the volatility of the strike itself. The second term is what the slope of the curve adds, and it is not small. Each line below sums up 400 simulated tables with bid and ask prices, made from a Heston model with the usual slope of an index, in which one price in 33 is old. The numbers are typical errors of the chance to end below a level, in percentage points, for the level where they are largest:
+
+| Time left | Both terms | $N(-d_2)$ only | One volatility for all strikes |
+|---|---|---|---|
+| 7 days | 0.04 | 2.8 | 2.8 |
+| 30 days | 0.18 | 5.5 | 5.4 |
+| 91 days | 0.25 | 7.8 | 7.7 |
+| 1 year | 0.16 | 7.7 | 7.5 |
+
+**What such a chance means.** It answers how likely a final price would be if nobody asked for a reward for taking risk. It is not a forecast, for three reasons:
+
+- Investors do ask for a reward. Many pay extra for protection against a fall, which makes falls look more likely than they turn out to be. A study by the Bank of England compared these chances for the FTSE 100 with what happened in the three months after each date, from 1992 to 2007. They [overstated the chance of ending below the median](https://www.bankofengland.co.uk/-/media/boe/files/working-paper/2012/estimating-probability-distributions-of-future-asset-prices-emperical-transformations.pdf).
+- By these chances every option costs exactly what it pays on average, less interest. So they cannot tell whether an option is cheap.
+- Beyond the last strike they follow from the shape of the curve and not from a price.
+
+They also speak about the day of expiry only. The chance that the spot touches a distant level at some time before is roughly twice as high.
 
 ## Discrete hedging
 

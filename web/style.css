@@ -39,6 +39,7 @@ body {
   color: var(--ink);
   font: 16px/1.55 var(--sans);
   overflow-x: clip;
+  overflow-wrap: break-word;
 }
 .wide {
   max-width: 1280px;
@@ -155,7 +156,8 @@ main {
 }
 .more section > p + figure,
 .more section > p + .bars,
-.more section > p + .fields {
+.more section > p + .fields,
+.more section > p + .legend {
   margin-top: 16px;
 }
 .note,
@@ -167,6 +169,13 @@ main {
 }
 
 /* Charts */
+.ends {
+  display: grid;
+  gap: 16px;
+}
+.ends .answer {
+  margin: 0;
+}
 figure {
   position: relative;
 }

@@ -750,16 +750,27 @@ fn with_surface(calculate: impl FnOnce(&Surface) -> Answer<Vec<f64>>) -> i32 {
     })
 }
 
-/// Strike and volatility on the fitted surface, for any expiry.
+/// Strike, volatility and the chance to end below that strike, as the fitted
+/// surface has them for any expiry.
 #[no_mangle]
 pub extern "C" fn surface_curve(years: f64, low: f64, high: f64, count: i32) -> i32 {
     with_surface(|s| {
         let mut out = Vec::new();
         for strike in spread(low, high, count) {
-            out.extend([strike, s.vol(strike, years)?]);
+            out.extend([
+                strike,
+                s.vol(strike, years)?,
+                s.chance_below(strike, years)?,
+            ]);
         }
         Ok(out)
     })
+}
+
+/// The level that the price ends below with a given chance.
+#[no_mangle]
+pub extern "C" fn surface_quantile(chance: f64, years: f64) -> i32 {
+    with_surface(|s| Ok(vec![s.quantile(chance, years)?]))
 }
 
 /// Arbitrages on the fitted surface, within three standard deviations: strike,

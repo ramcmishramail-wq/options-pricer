@@ -12,6 +12,7 @@
 //! volatility.
 
 use crate::heston::VolQuote;
+use crate::math::{norm_cdf, norm_pdf, quantile};
 use crate::monte_carlo::{run, McConfig, McResult};
 use crate::optimize::least_squares;
 use crate::rng::Rng;
@@ -71,9 +72,14 @@ impl Svi {
         )
     }
 
+    fn density(&self, k: f64) -> f64 {
+        let (w, w_k, w_kk) = self.total_variance(k);
+        durrleman(k, w, w_k, w_kk)
+    }
+
     /// The lowest total variance is kept above zero.
-    fn decode(x: &Search) -> Svi {
-        let (b, rho, s) = (x[1].exp(), x[2].tanh(), x[4].exp());
+    fn decode(x: &Search, sharpest: f64) -> Svi {
+        let (b, rho, s) = (x[1].exp(), x[2].tanh(), sharpest + x[4].exp());
         Svi {
             a: x[0].exp() - b * s * (1.0 - rho * rho).sqrt(),
             b,
@@ -105,35 +111,104 @@ impl Svi {
     /// Finds the curve closest to the targets. A short search from each start
     /// shows which one is worth following to the end.
     pub(crate) fn fit(targets: &[Target], expiry: f64) -> Result<Fitted> {
-        let starts = Svi::starts(targets, expiry);
-        let first = Svi::search(&starts, 30, targets, expiry)?;
-        Svi::fit_from(first.end, targets, expiry)
+        let goal = Goal::new(targets, expiry, 20);
+        let first = goal.search(&Svi::starts(targets, expiry), 30)?;
+        goal.search(&[first.end], 200)
     }
 
     /// The same, but starting from where another search has ended.
     pub(crate) fn fit_from(start: Search, targets: &[Target], expiry: f64) -> Result<Fitted> {
-        Svi::search(&[start], 200, targets, expiry)
+        Goal::new(targets, expiry, 20).search(&[start], 200)
     }
 
-    fn search(starts: &[Search], steps: usize, targets: &[Target], expiry: f64) -> Result<Fitted> {
-        // Compare volatilities, not variances, so the error has a clear unit.
-        let residuals = |x: &Search| {
-            let svi = Svi::decode(x);
-            Ok(targets.iter().map(|t| t.miss(&svi, expiry)).collect())
-        };
+    /// The same as [`fit`](Self::fit), but looks closer for free money and insists
+    /// until it is gone.
+    fn fit_strictly(targets: &[Target], expiry: f64) -> Result<Fitted> {
+        let mut found = Svi::fit(targets, expiry)?;
+        let mut goal = Goal::new(targets, expiry, 100);
+        for strictness in [0.1, 1.0, 10.0] {
+            let clean = |&k: &f64| found.svi.density(k) >= 0.5 * MARGIN;
+            if goal.nodes.iter().all(clean) {
+                break;
+            }
+            goal.strictness = strictness;
+            found = goal.search(&[found.end], 200)?;
+        }
+        Ok(found)
+    }
+}
+
+/// A search keeps the density of a curve this far above zero, so that nothing is
+/// left below it. With one volatility for all strikes it would be 1.
+const MARGIN: f64 = 0.01;
+
+/// What a curve should do: follow the targets without offering free money.
+///
+/// Beyond the last strike no quote stops a curve from turning up steeply. The
+/// chances of prices out there would then be nonsense, and only the second rule
+/// prevents it.
+struct Goal<'a> {
+    targets: &'a [Target],
+    expiry: f64,
+    /// Where to look for free money.
+    nodes: Vec<f64>,
+    /// How much it counts beside the distance from the targets.
+    strictness: f64,
+    /// The smallest roundness. A sharper corner would put a lump of chances on a
+    /// single price.
+    sharpest: f64,
+}
+
+impl<'a> Goal<'a> {
+    /// Looks at the strikes of all targets, and at least five standard
+    /// deviations to both sides of the forward price.
+    fn new(targets: &'a [Target], expiry: f64, count: usize) -> Self {
+        let sd = quantile(targets.iter().map(|t| t.vol).collect(), 0.5) * expiry.sqrt();
+        let low = targets.iter().map(|t| t.k).fold(-5.0 * sd, f64::min);
+        let high = targets.iter().map(|t| t.k).fold(5.0 * sd, f64::max);
+        let node = |i| low + (high - low) * i as f64 / count as f64;
+        Goal {
+            targets,
+            expiry,
+            nodes: (0..=count).map(node).collect(),
+            strictness: 0.01,
+            sharpest: 0.1 * sd,
+        }
+    }
+
+    /// How far a curve is from this goal. The first ones are volatilities, not
+    /// variances, so the error of a curve has a clear unit.
+    fn misses(&self, svi: &Svi) -> Vec<f64> {
+        let targets = self.targets.iter().map(|t| t.miss(svi, self.expiry));
+        let butterflies = self.nodes.iter().map(|&k| svi.density(k) - MARGIN);
+        // In the end, total variance rises by at most 2 for each unit of k (Lee
+        // 2004).
+        let wings = 2.0 - svi.b * (1.0 + svi.rho.abs());
+        let room = butterflies.chain([wings]);
+        targets
+            .chain(room.map(|room| self.strictness * room.min(0.0)))
+            .collect()
+    }
+
+    /// The best curve that a search from one of these starts finds.
+    fn search(&self, starts: &[Search], steps: usize) -> Result<Fitted> {
+        let decode = |x: &Search| Svi::decode(x, self.sharpest);
         let mut best: Option<(f64, Search)> = None;
         for &start in starts {
-            let fit = least_squares(start, steps, residuals)?;
+            let fit = least_squares(start, steps, |x| Ok(self.misses(&decode(x))))?;
             if best.map_or(true, |(rmse, _)| fit.rmse < rmse) {
                 best = Some((fit.rmse, fit.x));
             }
         }
-        let (rmse, end) =
+        let (_, end) =
             best.ok_or_else(|| invalid("number of quotes", 0.0, "at least 5 for each expiry"))?;
-        let weights: f64 = targets.iter().map(|t| t.weight * t.weight).sum();
+        let svi = decode(&end);
+        let sum = |part: &dyn Fn(&Target) -> f64| -> f64 {
+            self.targets.iter().map(|t| part(t).powi(2)).sum()
+        };
         Ok(Fitted {
-            svi: Svi::decode(&end),
-            rmse: rmse * (targets.len() as f64 / weights).sqrt(),
+            svi,
+            rmse: (sum(&|t| t.miss(&svi, self.expiry)) / sum(&|t| t.weight)).sqrt(),
             end,
         })
     }
@@ -167,6 +242,12 @@ pub struct Surface {
     slices: Vec<Slice>,
 }
 
+/// Durrleman's function: proportional to the risk-neutral density, so it must not
+/// be negative.
+fn durrleman(k: f64, w: f64, w_k: f64, w_kk: f64) -> f64 {
+    (1.0 - 0.5 * k * w_k / w).powi(2) - 0.25 * w_k * w_k * (1.0 / w + 0.25) + 0.5 * w_kk
+}
+
 /// Total variance with its derivatives in moneyness and in time.
 struct Point {
     w: f64,
@@ -176,11 +257,19 @@ struct Point {
 }
 
 impl Point {
-    /// Durrleman's function: proportional to the risk-neutral density, so it
-    /// must not be negative.
+    fn d2(&self, k: f64) -> f64 {
+        let sd = self.w.sqrt();
+        -k / sd - 0.5 * sd
+    }
+
+    /// The chance to end below log-moneyness `k`.
+    fn chance_below(&self, k: f64) -> f64 {
+        let d2 = self.d2(k);
+        norm_cdf(-d2) + 0.5 * norm_pdf(d2) * self.w_k / self.w.sqrt()
+    }
+
     fn density(&self, k: f64) -> f64 {
-        let Point { w, w_k, w_kk, .. } = *self;
-        (1.0 - 0.5 * k * w_k / w).powi(2) - 0.25 * w_k * w_k * (1.0 / w + 0.25) + 0.5 * w_kk
+        durrleman(k, self.w, self.w_k, self.w_kk)
     }
 }
 
@@ -189,9 +278,10 @@ impl Surface {
     /// fewer gets none of its own: like on any other day, the volatility there
     /// follows from the curves around it. The `vol` field of `m` is ignored.
     ///
-    /// The curves follow every quote, so a wrong price bends them. For prices
-    /// from a real market, [`chain::screen`](crate::chain::screen) first picks
-    /// the quotes worth following.
+    /// No curve offers a butterfly for less than nothing, even if the quotes do.
+    /// Apart from that the curves follow every quote, so a wrong price bends them.
+    /// For prices from a real market, [`chain::screen`](crate::chain::screen)
+    /// first picks the quotes worth following.
     pub fn fit(m: &Market, quotes: &[VolQuote]) -> Result<Self> {
         let market = m.with_vol(0.0);
         market.validate()?;
@@ -227,7 +317,7 @@ impl Surface {
             if strikes.len() < 5 {
                 continue;
             }
-            let Fitted { svi, rmse, .. } = Svi::fit(&targets, expiry)?;
+            let Fitted { svi, rmse, .. } = Svi::fit_strictly(&targets, expiry)?;
             slices.push(Slice { expiry, svi, rmse });
         }
         if slices.is_empty() {
@@ -309,6 +399,68 @@ impl Surface {
         positive("expiry", expiry)?;
         let k = self.moneyness(strike, expiry)?;
         Ok((self.point(k, expiry).w / expiry).sqrt())
+    }
+
+    /// The chance that the share ends below a level, as the prices of options
+    /// imply it.
+    ///
+    /// A bet that pays 1 below the level is the limit of a narrow put spread, so
+    /// the puts around the level price it (Breeden and Litzenberger 1978). The
+    /// second term is what the slope of the volatility curve adds:
+    ///
+    /// ```text
+    /// P(S < K) = N(-d2) + n(d2) w'(k) / (2 √w)
+    /// ```
+    ///
+    /// This is the chance in a world where nobody asks for a reward for taking
+    /// risk. It is not a forecast.
+    pub fn chance_below(&self, level: f64, expiry: f64) -> Result<f64> {
+        positive("level", level)?;
+        positive("expiry", expiry)?;
+        let k = self.moneyness(level, expiry)?;
+        Ok(self.point(k, expiry).chance_below(k))
+    }
+
+    /// The level that the share ends below with a given chance: the median for
+    /// 0.5. The opposite of [`chance_below`](Self::chance_below).
+    pub fn quantile(&self, chance: f64, expiry: f64) -> Result<f64> {
+        positive("expiry", expiry)?;
+        if !(chance > 0.0 && chance < 1.0) {
+            return Err(invalid("chance", chance, "between 0 and 1"));
+        }
+        let forward = self.market.forward(expiry);
+        positive("forward price", forward)?;
+        let below = |k: f64| self.point(k, expiry).chance_below(k) < chance;
+        let mut reach = self.point(0.0, expiry).w.sqrt();
+        let (mut low, mut high) = (-reach, reach);
+        for _ in 0..60 {
+            match (below(low), below(high)) {
+                (true, false) => break,
+                (false, _) => low -= reach,
+                (true, true) => high += reach,
+            }
+            reach *= 1.5;
+        }
+        for _ in 0..100 {
+            let middle = 0.5 * (low + high);
+            if below(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(forward * high.exp())
+    }
+
+    /// How the chances are spread over the final share price: the chance per unit
+    /// of price around a level. Below zero where the curve has a butterfly
+    /// arbitrage.
+    pub fn density(&self, level: f64, expiry: f64) -> Result<f64> {
+        positive("level", level)?;
+        positive("expiry", expiry)?;
+        let k = self.moneyness(level, expiry)?;
+        let p = self.point(k, expiry);
+        Ok(p.density(k) * norm_pdf(p.d2(k)) / (p.w.sqrt() * level))
     }
 
     /// Dupire's local volatility: the only volatility that depends on just the

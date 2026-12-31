@@ -226,6 +226,28 @@ fn an_exchange_table_needs_only_its_expiry() {
 }
 
 #[test]
+fn quotes_tell_how_likely_each_final_price_is() {
+    let list = ok("chances --file data/sample_chain.csv --levels 90,110");
+    let levels = "\n  0.250     100.75      86.69      94.58     102.01     108.09     112.80\n";
+    assert!(list.contains(levels), "{list}");
+    assert!(list.contains("\n  1.000      24.7%      60.0%\n"), "{list}");
+    assert!(list.contains("It is not a forecast."), "{list}");
+    // Without levels, the strikes around the share price.
+    let table = ok("chances --file data/sample_table.csv --expiry 30d");
+    let strikes = "\n expiry   22800.00   23400.00   24000.00   24600.00   25200.00\n";
+    assert!(table.contains(strikes), "{table}");
+    let file = "chances --file data/sample_chain.csv";
+    fails(
+        &format!("{file} --levels 90,high"),
+        "--levels: `high` is not a number",
+    );
+    fails(
+        &format!("{file} --levels -5"),
+        "level is -5, but it must be",
+    );
+}
+
+#[test]
 fn a_book_is_valued_and_its_change_explained() {
     let market = "--file data/sample_book.csv --spot 100 --rate 4% --dividend 1%";
     let out = ok(&format!("book {market} --days 5 --confidence 97.5%"));

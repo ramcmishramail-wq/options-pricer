@@ -55,7 +55,9 @@ COMMANDS
             of European calls and puts  --file <type,strike,expiry,price>
   surface   Volatility surface from the same file, with arbitrage checks
   smile     Volatility of each quote in it, with a Heston fit
-            These three read --spot, --rate and --dividend from the quotes if
+  chances   How likely the quotes make each final share price
+                                        [--levels 90,110]
+            These four read --spot, --rate and --dividend from the quotes if
             they are missing. The file can also be the option table of an
             exchange, with the calls left of the strike and the puts right of it.
             Then say when they expire   --file <table> --expiry 30d
@@ -133,6 +135,14 @@ impl Args {
 
     fn number_or(&mut self, name: &str, default: f64) -> CliResult<f64> {
         Ok(self.number_if_given(name)?.unwrap_or(default))
+    }
+
+    /// Numbers with commas between them.
+    fn numbers(&mut self, name: &str) -> CliResult<Vec<f64>> {
+        self.required(name)?
+            .split(',')
+            .map(|s| parse_number(s).ok_or_else(|| format!("--{name}: `{s}` is not a number")))
+            .collect()
     }
 
     fn count_or(&mut self, name: &str, default: usize) -> CliResult<usize> {
@@ -525,11 +535,7 @@ fn cmd_strategy(mut a: Args) -> CliResult<String> {
     let m = a.market_with_vol()?;
     let expiry = a.expiry()?;
     let name = a.required("name")?;
-    let strikes = a
-        .required("strikes")?
-        .split(',')
-        .map(|s| parse_number(s).ok_or_else(|| format!("--strikes: `{s}` is not a number")))
-        .collect::<CliResult<Vec<f64>>>()?;
+    let strikes = a.numbers("strikes")?;
     a.finish()?;
     let strategy = match (name.as_str(), &strikes[..]) {
         ("straddle", &[k]) => Strategy::straddle(k, expiry),
@@ -835,13 +841,7 @@ fn cmd_surface(a: Args) -> CliResult<String> {
     }
 
     let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
-    // A round step that stays within the strikes that the curves follow.
-    let reach = |q: &VolQuote| (q.strike / m.spot - 1.0).abs();
-    let reach = used.iter().map(reach).fold(0.0, f64::max);
-    let steps = [0.1, 0.05, 0.025, 0.01, 0.005];
-    let fits = |step: &f64| 2.0 * step <= reach + 1e-9;
-    let step = steps.into_iter().find(fits).unwrap_or(0.0025);
-    let strikes = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|n| m.spot * (1.0 + n * step));
+    let strikes = levels_around(&m, &used);
     for k in strikes {
         let _ = write!(out, "{k:>16.2}");
     }
@@ -874,6 +874,66 @@ fn cmd_surface(a: Args) -> CliResult<String> {
             ),
         };
     }
+    Ok(out)
+}
+
+/// Five levels around the spot, a round step apart, that stay within the strikes
+/// of the quotes.
+fn levels_around(m: &Market, quotes: &[VolQuote]) -> [f64; 5] {
+    let reach = |q: &VolQuote| (q.strike / m.spot - 1.0).abs();
+    let reach = quotes.iter().map(reach).fold(0.0, f64::max);
+    let steps = [0.1, 0.05, 0.025, 0.01, 0.005];
+    let fits = |step: &f64| 2.0 * step <= reach + 1e-9;
+    let step = steps.into_iter().find(fits).unwrap_or(0.0025);
+    [-2.0, -1.0, 0.0, 1.0, 2.0].map(|n| m.spot * (1.0 + n * step))
+}
+
+fn cmd_chances(mut a: Args) -> CliResult<String> {
+    let given = a.values.contains_key("levels");
+    let levels = given.then(|| a.numbers("levels")).transpose()?;
+    let (m, quotes, note) = read_chain(a)?;
+    let verdicts = chain::screen(&m, &quotes);
+    let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
+    let surface = Surface::fit(&m, &used).map_err(say)?;
+    let levels = levels.unwrap_or_else(|| {
+        // The quoted strikes next to them, which people know.
+        let away = |q: &VolQuote, level: f64| (q.strike - level).abs();
+        let mut strikes = levels_around(&m, &used)
+            .iter()
+            .filter_map(|&l| used.iter().min_by(|a, b| away(a, l).total_cmp(&away(b, l))))
+            .map(|q| q.strike)
+            .collect::<Vec<_>>();
+        strikes.dedup();
+        strikes
+    });
+
+    let mut out = note;
+    out += "Levels that the price ends below with this chance\n";
+    let _ = write!(out, "{:>7}{:>11}", "expiry", "forward");
+    let chances = [0.1, 0.25, 0.5, 0.75, 0.9];
+    for chance in chances {
+        let _ = write!(out, "{:>11}", percent(chance, 0));
+    }
+    for s in surface.slices() {
+        let _ = write!(out, "\n{:>7.3}{:>11.2}", s.expiry, m.forward(s.expiry));
+        for chance in chances {
+            let level = surface.quantile(chance, s.expiry).map_err(say)?;
+            let _ = write!(out, "{level:>11.2}");
+        }
+    }
+    let _ = write!(out, "\n\nChance to end below\n{:>7}", "expiry");
+    for level in &levels {
+        let _ = write!(out, "{level:>11.2}");
+    }
+    for s in surface.slices() {
+        let _ = write!(out, "\n{:>7.3}", s.expiry);
+        for &level in &levels {
+            let chance = surface.chance_below(level, s.expiry).map_err(say)?;
+            let _ = write!(out, "{:>11}", percent(chance, 1));
+        }
+    }
+    out += "\n\n";
+    out += "This is what the prices of options imply. It is not a forecast.\n";
     Ok(out)
 }
 
@@ -1195,6 +1255,7 @@ fn run(raw: &[String]) -> CliResult<String> {
         "parity" => cmd_parity,
         "surface" => cmd_surface,
         "smile" => cmd_smile,
+        "chances" => cmd_chances,
         other => return Err(format!("unknown command `{other}`; try `optpricer help`")),
     };
     handler(Args::parse(rest)?)

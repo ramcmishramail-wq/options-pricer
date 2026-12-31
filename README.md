@@ -20,7 +20,8 @@ It also has:
 - **Greeks:** delta, gamma, vega, theta, rho, vanna, volga and charm, for European and American options.
 - **Implied volatility:** for European and American options. Quotes that no volatility can explain are refused with the allowed range.
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
-- **Volatility surface:** SVI curves fitted to quotes, checks for butterfly and calendar arbitrage, and Dupire local volatility. Quotes that are old or wrong are found and left out.
+- **Volatility surface:** SVI curves fitted to quotes without allowing butterfly arbitrage, a check for calendar arbitrage, and Dupire local volatility. Quotes that are old or wrong are found and left out.
+- **Chances of the final price:** how likely the quotes make each share price at expiry.
 - **Option tables:** reads the table that an exchange shows, with calls left and puts right of the strike, or a plain list of prices.
 - **Interest and dividends from quotes:** the rates and forward prices that calls and puts agree on. Prices that are out of line with the rest are pointed out.
 - **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
@@ -61,7 +62,7 @@ optpricer strategy --name iron-condor --strikes 80,90,110,120 --spot 100 --vol 2
 optpricer price --style american --cash-dividends 0.45:2,0.95:2 --spot 100 --strike 95 --vol 25% --expiry 1
 optpricer hedge --rebalances 63 --cost 0.1% --spot 100 --strike 100 --vol 20% --expiry 0.25
 optpricer smile --file data/sample_chain.csv
-optpricer surface --file data/sample_table.csv --expiry 30d
+optpricer chances --file data/sample_chain.csv --levels 90,110
 ```
 
 `optpricer help` lists everything.
@@ -106,7 +107,7 @@ Volatility recovered from the price: 25.00%
 
 ![The page showing the profit and loss of an iron condor](docs/page.png)
 
-The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, a surface fitted to your own quotes, and a race between the pricing methods.
+The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, what the prices in an option table say about the future share price, and a race between the pricing methods.
 
 Its source is in `web/`. To run it yourself, build it and open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
 
@@ -190,11 +191,11 @@ expiry  pairs     forward     rate  dividend    error
 all                          4.00%     1.00%    0.01%
 ```
 
-This works for European options. `smile` and `surface` do it on their own for whichever of the two you leave out. Even the spot can be read this way.
+This works for European options. `smile`, `surface` and `chances` do it on their own for whichever of the two you leave out. Even the spot can be read this way.
 
 ## Option tables from an exchange
 
-The same three commands read the table on [NSE's option chain page](https://www.nseindia.com/option-chain) and others with that layout. Download it or copy it into a file, and say how long the options have left:
+The same commands read the table on [NSE's option chain page](https://www.nseindia.com/option-chain) and others with that layout. Download it or copy it into a file, and say how long the options have left:
 
 ```console
 $ optpricer surface --file data/sample_table.csv --expiry 30d
@@ -217,9 +218,29 @@ No static arbitrage within 3 standard deviations.
 
 Real tables are messier than a textbook. Options that nobody bids for have no usable price, buyers and sellers of others are hundreds of points apart, and some prices are hours old. So the price halfway between bid and ask counts for less the further the two are apart. At each strike the curve follows the option that is out of the money, and prices far off the curve through the others are left out. [How this is done](docs/methods.md#volatility-surface), and how much it helps, is in the guide.
 
-[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does the same without a command line. Paste the table under "Your quotes" or open the file there, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that. The page takes everything else from the prices, and the table stays on your device.
+The curve also tells how likely the prices make each final level of the index:
 
-![The page with the curve fitted to the sample table, and the two old prices it left out](docs/quotes.png)
+```console
+$ optpricer chances --file data/sample_table.csv --expiry 30d
+Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
+Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
+
+Levels that the price ends below with this chance
+ expiry    forward        10%        25%        50%        75%        90%
+  0.082   24117.41   22906.99   23583.84   24221.55   24751.30   25174.18
+
+Chance to end below
+ expiry   22800.00   23400.00   24000.00   24600.00   25200.00
+  0.082       8.5%      19.8%      40.2%      68.1%      90.6%
+
+This is what the prices of options imply. It is not a forecast.
+```
+
+So these prices give the index a chance of 8 in 10 to end between about 22,900 and 25,200. That takes into account that low strikes have a higher volatility. Without it, the chances would be off by up to 5 points. It is not a forecast, though: people pay extra for protection, so a fall looks more likely than it tends to be. The guide explains [how it works and what such a chance means](docs/methods.md#chances-of-the-final-price).
+
+[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Paste the table under "Your quotes" or open the file there, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that. The page takes everything else from the prices, and the table stays on your device.
+
+![The page with the chances that the sample table gives to each final share price](docs/quotes.png)
 
 The table in [`data/sample_table.csv`](data/sample_table.csv) is made up by [`examples/sample_table.rs`](examples/sample_table.rs), from an index at 24,012.35 and an interest rate of 6.5%. Two of its prices are old on purpose, and the command found both. The options expire too soon to pin down the rate, but the curve does not depend on it: the forward price is what counts.
 
@@ -233,7 +254,7 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 
 - **Against published numbers:** Hull's textbook example, the American puts in Longstaff and Schwartz (2001), Haug's barrier table, and the Heston test case of Fang and Oosterlee (2008).
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
-- **Against theory:** simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
+- **Against theory:** the chances read from the quotes of a known model are the model's own, simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 - **Against QuantLib:** 1,050 random contracts priced by [QuantLib](https://www.quantlib.org), an independent and widely used library. [`generate.py`](tests/quantlib/generate.py) makes them, and can make more.
 - **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, and reloads it. Without Chrome, that part is skipped.
 
@@ -245,6 +266,7 @@ cargo test
 ## Limits
 
 - Interest rates are constant. Volatility is too, except in the Heston and local-volatility models.
+- The chances of the final price are what the prices of European options imply on the day of expiry. They are not a forecast, and beyond the last strike they are a guess.
 - Dated cash dividends work only with the finite-difference solver. The other methods take a continuous yield.
 - The reader for exchange tables follows the one on NSE's website in December 2026, but no downloaded file has been tried yet. It takes one expiry at a time.
 - A book holds options on one underlying. Its value at risk assumes normally distributed returns, which have fewer large moves than real ones.
@@ -270,14 +292,17 @@ This is a learning and research project, not investment advice.
 - Andersen (2008), *Simple and efficient simulation of the Heston stochastic volatility model*
 - Andersen, Lake and Offengenden (2016), *High-performance American option pricing*
 - Andersen and Lake (2019), *Robust high-precision option pricing by Fourier transforms: contour deformations and double-exponential quadrature*
+- Breeden and Litzenberger (1978), *Prices of state-contingent claims implicit in option prices*
 - Brennan and Schwartz (1977), *The valuation of American put options*
 - Cox, Ross and Rubinstein (1979), *Option pricing: a simplified approach*
 - Fang and Oosterlee (2008), *A novel pricing method for European options based on Fourier-cosine series expansions*
 - Derman and Kamal (1999), *When you cannot hedge continuously: the corrections to Black-Scholes*
+- De Vincent-Humphreys and Noss (2012), *Estimating probability distributions of future asset prices: empirical transformations from option-implied risk-neutral to real-world density functions*
 - Dupire (1994), *Pricing with a smile*
 - Gatheral and Jacquier (2014), *Arbitrage-free SVI volatility surfaces*
 - Heston (1993), *A closed-form solution for options with stochastic volatility*
 - Kim (1990), *The analytic valuation of American options*
+- Lee (2004), *The moment formula for implied volatility at extreme strikes*
 - Leisen and Reimer (1996), *Binomial models for option valuation: examining and improving convergence*
 - Lewis (2001), *A simple option formula for general jump-diffusion and other exponential Lévy processes*
 - Longstaff and Schwartz (2001), *Valuing American options by simulation: a simple least-squares approach*
