@@ -192,12 +192,17 @@ function wrongPrices(spot, list) {
   });
 }
 
-test("the tables of several expiries are read together", async () => {
+/** Reads both sample tables, the first of which expires in 30 days. */
+async function openTables() {
   const [near, far] = await Promise.all(
     ["sample_table.csv", "sample_table_later.csv"].map((name) => file(name).then(String)),
   );
   pricer.write_text(`${near}\nExpiry 58d\n${far}`);
-  const [undated, , unpriced, ...list] = pricer.open_chain(30 / 365);
+  return pricer.open_chain(30 / 365);
+}
+
+test("the tables of several expiries are read together", async () => {
+  const [undated, , unpriced, ...list] = await openTables();
   assert.deepEqual([undated, unpriced, list.length], [1, 11, 4 * 125]);
   // With two expiries, the prices tell more about dividends and the share price.
   const [spot] = pricer.chain_spot();
@@ -223,6 +228,91 @@ test("the tables of several expiries are read together", async () => {
   pricer.fit_chain();
   const [call, put] = [0, 1].map((k) => pricer.surface_price(k, spot, 0.1)[0]);
   close(call, put, 1e-6, "call and put without growth");
+});
+
+test("all options together expect one volatility", async () => {
+  await openTables();
+  pricer.screen_chain(pricer.chain_spot()[0], NaN, NaN);
+  pricer.fit_chain();
+  const expected = (days) => pricer.surface_expected_vol(days / 365);
+  const [curves, formula] = expected(30);
+  close(curves, 0.1344, 1e-4, "by the curves");
+  close(formula, 0.1333, 1e-4, "the way of India VIX");
+  // From one expiry to the next, the variance grows by as much every day.
+  for (const way of [0, 1]) {
+    const total = (days) => days * expected(days)[way] ** 2;
+    close(total(44), (total(30) + total(58)) / 2, 1e-9, "variance until day 44");
+  }
+
+  // Calls alone say enough for the curves, but not for the formula.
+  const calls = String(await file("sample_chain.csv")).replace(/^put,.*\n/gm, "");
+  pricer.write_text(calls);
+  pricer.open_chain(0);
+  pricer.screen_chain(100, 0.04, 0.01);
+  pricer.fit_chain();
+  const [all, none] = expected(91);
+  close(all, 0.217, 2e-3, "from calls");
+  assert.ok(Number.isNaN(none));
+});
+
+test("a position is opened at the prices of a table", async () => {
+  const [, , , ...list] = await openTables();
+  const [spot] = pricer.chain_spot();
+  pricer.screen_chain(spot, NaN, NaN);
+  pricer.fit_chain();
+  const month = 30 / 365;
+  const condor = [4, 22_300, 22_900, 25_200, 25_800, month];
+  const [cost, worth, best, worst, chance, delta, , , , count, ...rest] =
+    pricer.quoted_position(...condor);
+  assert.equal(count, 4);
+  const legs = [0, 5, 10, 15].map((i) => rest.slice(i, i + 5));
+  // Bought at the ask and sold at the bid of the table.
+  const wanted = [
+    [1, 1, 22_300, 22.5],
+    [-1, 1, 22_900, 60.95],
+    [-1, 0, 25_200, 31.95],
+    [1, 0, 25_800, 4.75],
+  ];
+  legs.forEach(([...leg], i) => {
+    const value = leg.pop();
+    close(leg.pop(), wanted[i].pop(), 1e-9, `price ${i}`);
+    assert.deepEqual(leg, wanted[i]);
+    const [, put, strike] = leg;
+    close(value, pricer.surface_price(put, strike, month)[0], 1e-9, `worth ${i}`);
+  });
+  const sum = (column) => legs.reduce((all, leg) => all + leg[0] * leg[column], 0);
+  close(cost, sum(3), 1e-9, "cost");
+  close(worth, sum(4), 1e-9, "worth");
+  close(best, 65.65, 1e-9, "largest profit");
+  close(worst, 600 - 65.65, 1e-9, "largest loss");
+
+  // It makes money between these two, as likely as the curves say.
+  const [low, high, ...more] = rest.slice(20);
+  assert.deepEqual(more, []);
+  close(low, 22_900 - 65.65, 1e-9, "lower break-even");
+  close(high, 25_200 + 65.65, 1e-9, "upper break-even");
+  const below = (level) => pricer.surface_curve(month, level, level, 1)[2];
+  close(chance, below(high) - below(low), 1e-9, "chance of profit");
+
+  // Closing it at once loses what it cost too much, and delta is the slope there.
+  const at = (level) => pricer.quoted_position_curve(...condor, level, level, 1);
+  const [, end, today] = at(spot);
+  close(end, best, 1e-9, "profit on the last day");
+  close(today, worth - cost, 1e-9, "profit today");
+  const [up, down] = [at(spot + 1)[2], at(spot - 1)[2]];
+  close((up - down) / 2, delta, 1e-6, "delta");
+
+  // What the curves say about each quote is the same as for any other option.
+  const [put, strike, years] = list;
+  const [vol, price, error] = pricer.chain_by_curves();
+  close(vol, pricer.surface_curve(years, strike, strike, 1)[1], 1e-12, "volatility");
+  close(price, pricer.surface_price(put, strike, years)[0], 1e-9, "price");
+  assert.ok(error > 0);
+  // Nobody can buy what has no price.
+  assert.throws(
+    () => pricer.quoted_position(0, 22_050, 0, 0, 0, month),
+    (e) => e instanceof PricingError && /among the quotes/.test(e.message),
+  );
 });
 
 test("calls and puts give the rates away", async () => {
@@ -377,13 +467,96 @@ test(
 
     await t.test("the sample tables have two expiries", async () => {
       const { headline, text } = await page.act("quotes", `click("#sample-table")`);
-      assert.equal(headline, "The market expects 22,900 to 25,200 in 1 month");
-      assert.match(text, /1 month\s+58 days\s+Chance of each final share price/);
+      assert.equal(headline, "The market expects 22,900 to 25,200 in 30 days");
+      assert.match(text, /30 days\s+58 days\s+Chance of each final share price/);
       assert.match(text, /125 made-up prices read for 2 expiries, each halfway/);
       assert.match(text, /within 0\.0\d points of volatility of 9 prices in 10/);
-      assert.match(text, /the 23,300 put in 1 month looks old or wrong/);
-      assert.match(text, /the 24,900 call in 1 month looks old or wrong/);
+      assert.match(text, /the 23,300 put in 30 days looks old or wrong/);
+      assert.match(text, /the 24,900 call in 30 days looks old or wrong/);
       assert.match(text, /the 25,000 call in 58 days looks old or wrong/);
+    });
+
+    await t.test("the options of all strikes expect one volatility", async () => {
+      const near = await page.act("quotes", "");
+      assert.match(near.text, /Expected volatility\s+13\.44%\s+For the next 30 days/);
+      assert.match(near.text, /As India VIX does it\s+13\.33%/);
+      assert.match(near.text, /On a typical day\s+203\s+0\.8% up or down/);
+      assert.match(near.text, /By the last day\s+925\s+3\.9% up or down in all/);
+      const { text } = await page.act("quotes", `click("#endExpiry-1")`);
+      assert.match(text, /Expected volatility\s+13\.62%\s+For the next 58 days/);
+      assert.match(text, /For the next 30 days, .+ expected volatility is 13\.44%\./);
+      await page.act("quotes", `click("#endExpiry-0")`);
+    });
+
+    await t.test("a position is opened at the prices of the table", async () => {
+      const { text } = await page.act("quotes", "");
+      assert.match(
+        text,
+        /This iron condor makes money between 22,834 and 25,266, and the chance of that is 83%\./,
+      );
+      assert.match(text, /Received\s+65\.65\s+Buying at the ask and selling at the bid/);
+      assert.match(text, /Largest loss\s+534\.35/);
+      assert.match(text, /By the curves\s+66\.\d\d\s+You get 0\.5\d less/);
+      assert.match(text, /Sell the 22,900 put\s+60\.95\s+0\.23/);
+      // The outer strikes of a butterfly are equally far out.
+      const other = await page.act("quotes", `click("#quoted-3")`);
+      assert.match(
+        other.text,
+        /This butterfly makes money between 23,4\d\d and 24,5\d\d/,
+      );
+      assert.match(
+        other.text,
+        /Buy the 23,000 call.+\s+Sell two 24,000 calls\s+2 × 419\.55.+\s+Buy the 25,000 call/,
+      );
+    });
+
+    await t.test("the strikes of a position can be chosen", async () => {
+      const strikes = `answer = ["quoted-expiry", "q0", "q1", "q2", "q3"].map(value)`;
+      const choose = (script) =>
+        page.act("quotes", `${script}; await wait(); ${strikes}`);
+      const start = await choose(`click("#quoted-4")`);
+      assert.deepEqual(start.answer, ["0", "22300", "22900", "25200", "25800"]);
+      // The others only move when they are in the way.
+      const up = await choose(`type("q1", 25300)`);
+      assert.deepEqual(up.answer, ["0", "22300", "25300", "25400", "25800"]);
+      const down = await choose(`type("q2", 23000)`);
+      assert.deepEqual(down.answer, ["0", "22300", "22900", "23000", "25800"]);
+      assert.doesNotMatch(down.text, /so you may not get/);
+      const old = await choose(`type("q1", 23300)`);
+      assert.deepEqual(old.answer, ["0", "22300", "23300", "23400", "25800"]);
+      assert.match(
+        old.text,
+        /One of its prices looks old or wrong, so you may not get it/,
+      );
+
+      // They stay after a reload, and another expiry takes the nearest ones it has.
+      await page.open();
+      const reloaded = await choose(`click('nav [href="#quotes"]')`);
+      assert.deepEqual(reloaded.answer, old.answer);
+      const later = await choose(`type("quoted-expiry", 1)`);
+      assert.match(later.headline, /in 58 days$/);
+      assert.deepEqual(later.answer, ["1", "22200", "23200", "23400", "25800"]);
+      const back = await choose(`click("#endExpiry-0")`);
+      assert.deepEqual(back.answer, old.answer);
+    });
+
+    await t.test("a position needs prices for all its parts", async () => {
+      const calls = await page.act(
+        "quotes",
+        `const list = await (await fetch("sample_chain.csv")).text();
+        type("chain", list.replace(/^put,.*\\n/gm, "")); type("chainSpot", 100)`,
+      );
+      assert.match(
+        calls.text,
+        /As India VIX does it\s+None\s+The table has too few pairs/,
+      );
+      assert.match(
+        calls.text,
+        /There are too few prices here for this position\. Sell a put/,
+      );
+      const { text } = await page.act("quotes", `click("#quoted-2")`);
+      assert.match(text, /This bull call spread makes money above 10\d\.\d\d/);
+      await page.act("quotes", `click("#quoted-4"); click("#sample-table")`);
     });
 
     await t.test("the table of an exchange needs only its expiry", async () => {
@@ -392,7 +565,7 @@ test(
       assert.equal(asked.headline, "When do these options expire?");
       assert.match(asked.text, /77 prices read/);
       const answered = await page.act("quotes", `type("chainDays", 30)`);
-      assert.equal(answered.headline, "The market expects 22,900 to 25,200 in 1 month");
+      assert.equal(answered.headline, "The market expects 22,900 to 25,200 in 30 days");
       await page.open();
       const reloaded = await page.act("quotes", `click('nav [href="#quotes"]')`);
       assert.equal(reloaded.headline, answered.headline);
@@ -477,7 +650,7 @@ test(
       assert.equal(next.headline, "When do these options expire?");
       assert.match(next.text, /The table on top does not say/);
       const { headline, text } = await page.act("quotes", `type("chainDays", 58)`);
-      assert.equal(headline, "The market expects 22,900 to 25,200 in 1 month");
+      assert.equal(headline, "The market expects 22,900 to 25,200 in 30 days");
       assert.match(text, /125 prices read for 2 expiries/);
       await page.act("quotes", `click("#sample-chain")`);
     });
@@ -489,6 +662,12 @@ test(
         `click('nav [href="#quotes"]'); type("chain", "${quotes}")`,
       );
       assert.match(text, /line 2/i);
+      // The strikes below belong to the quotes from before, so their menus rest.
+      const { answer } = await page.act(
+        "quotes",
+        `type("q1", value("q1")); answer = document.getElementById("position-section").inert`,
+      );
+      assert.equal(answer, true);
     });
 
     assert.deepEqual(page.errors, []);

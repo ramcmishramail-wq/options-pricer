@@ -184,6 +184,27 @@
     </section>
 
     <section data-view="quotes">
+      <div id="expected" hidden>
+        <dl class="figures" id="figures-quotes"></dl>
+        <p class="note"><span id="month-text"></span> <a href="https://github.com/ramcmishramail-wq/options-pricer/blob/main/docs/methods.md#a-volatility-index">How it works</a></p>
+      </div>
+    </section>
+    <section data-view="quotes">
+      <div id="position-section" hidden>
+        <h2>A position at these prices</h2>
+        <p>What it costs to open today, and what it can bring on the last day.</p>
+        <div id="quoted-positions" class="choice many" role="radiogroup" aria-label="Position"></div>
+        <div class="fields" id="quoted-fields"></div>
+        <p id="position-text" class="answer"></p>
+        <figure id="chart-position"><figcaption>Profit or loss, per share</figcaption></figure>
+        <dl class="figures" id="figures-position"></dl>
+        <div class="columns" id="position-details">
+          <div class="scroll"><table id="legs"></table></div>
+          <p class="note">Extra cost means compared with the curves. A high chance of profit does not make a position good, because its losses are larger when they come. Weighed by these chances, every position is worth what the curves say and no more. <a href="https://github.com/ramcmishramail-wq/options-pricer/blob/main/docs/methods.md#positions-at-quoted-prices">How it works</a></p>
+        </div>
+      </div>
+    </section>
+    <section data-view="quotes">
       <h2>The volatility behind each price</h2>
       <p id="curves-text"></p>
       <ul class="legend">

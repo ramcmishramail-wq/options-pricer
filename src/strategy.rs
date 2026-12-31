@@ -93,6 +93,38 @@ pub struct Leg {
     pub instrument: Instrument,
 }
 
+impl Leg {
+    /// What one of these costs at the quotes, or brings in if it is sold.
+    ///
+    /// An option is bought at its price plus the [`Quote::error`], and sold at the
+    /// price less the error. When prices are halfway between bid and ask, these are
+    /// the ask and the bid. Shares change hands at the spot.
+    pub fn price(&self, quotes: &[Quote], spot: f64) -> Result<f64> {
+        let Instrument::Option(o) = self.instrument else {
+            return Ok(spot);
+        };
+        match quotes.iter().find(|q| q.option == o) {
+            Some(quote) => Ok(quote.price + self.quantity.signum() * quote.error),
+            None => {
+                let name = match o.kind {
+                    OptionKind::Call => "strike of a call",
+                    OptionKind::Put => "strike of a put",
+                };
+                Err(invalid(name, o.strike, "among the quotes"))
+            }
+        }
+    }
+
+    /// What one of these is worth when the spot is at some level, if the option keeps
+    /// its volatility.
+    pub fn value_at(&self, spot: f64, m: &impl Smile) -> Result<f64> {
+        match self.instrument {
+            Instrument::Option(o) => black_scholes::price(&m.market_for(&o)?.with_spot(spot), &o),
+            Instrument::Underlying => Ok(spot),
+        }
+    }
+}
+
 /// A position whose options all expire on the same day.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Strategy {
@@ -224,41 +256,28 @@ impl Strategy {
         &self.legs
     }
 
-    /// What it costs to open the position at these quotes. Negative if it brings
-    /// money in.
-    ///
-    /// Every option is bought at its price plus the [`Quote::error`], and sold at the
-    /// price less the error. When prices are halfway between bid and ask, these are
-    /// the ask and the bid. Shares change hands at the spot.
+    /// What it costs to open the position at these quotes, by the [`Leg::price`] of
+    /// each part. Negative if it brings money in.
     pub fn cost(&self, quotes: &[Quote], spot: f64) -> Result<f64> {
-        self.legs.iter().try_fold(0.0, |total, leg| {
-            let unit = match leg.instrument {
-                Instrument::Option(o) => {
-                    let Some(quote) = quotes.iter().find(|q| q.option == o) else {
-                        let name = match o.kind {
-                            OptionKind::Call => "strike of a call",
-                            OptionKind::Put => "strike of a put",
-                        };
-                        return Err(invalid(name, o.strike, "among the quotes"));
-                    };
-                    quote.price + leg.quantity.signum() * quote.error
-                }
-                Instrument::Underlying => spot,
-            };
-            Ok(total + leg.quantity * unit)
-        })
+        self.sum(|leg| leg.price(quotes, spot))
     }
 
     /// Black-Scholes value of the whole position, each option with its own
     /// volatility.
     pub fn value(&self, m: &impl Smile) -> Result<f64> {
-        self.legs.iter().try_fold(0.0, |total, leg| {
-            let unit = match leg.instrument {
-                Instrument::Option(o) => black_scholes::price(&m.market_for(&o)?, &o)?,
-                Instrument::Underlying => m.spot(),
-            };
-            Ok(total + leg.quantity * unit)
-        })
+        self.value_at(m.spot(), m)
+    }
+
+    /// The value if the spot moved to some level at once, while every option keeps its
+    /// volatility.
+    pub fn value_at(&self, spot: f64, m: &impl Smile) -> Result<f64> {
+        self.sum(|leg| leg.value_at(spot, m))
+    }
+
+    /// Adds up something that each leg has one of per unit.
+    fn sum(&self, unit: impl Fn(&Leg) -> Result<f64>) -> Result<f64> {
+        let legs = self.legs.iter();
+        legs.map(|leg| Ok(leg.quantity * unit(leg)?)).sum()
     }
 
     /// Greeks of the whole position. When the spot moves, every option keeps its

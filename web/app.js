@@ -47,6 +47,11 @@ const DEFAULTS = {
   endExpiry: 0,
   endLow: null,
   endHigh: null,
+  quoted: 4,
+  q0: null,
+  q1: null,
+  q2: null,
+  q3: null,
 };
 const state = { ...DEFAULTS };
 let view = "option";
@@ -54,41 +59,61 @@ let pricer;
 const samples = {}; // the text shown in each box until someone types there
 let exchangeTables; // the other sample of quotes, for two expiries
 
+// `at` has the usual strikes as multiples of the share price. With quotes, `among`
+// picks them from the share price and the two ends of the likely range, and `needs`
+// says which options each strike must have: 0 is a call and 1 a put.
 const POSITIONS = [
   {
     name: "Straddle",
     strikes: ["Strike"],
     at: [1],
+    needs: [[0, 1]],
+    among: (low, now) => [now],
     text: "Buy a call and a put at the same strike. It pays when the price moves far, either way.",
   },
   {
     name: "Strangle",
     strikes: ["Put strike", "Call strike"],
     at: [0.95, 1.05],
+    needs: [[1], [0]],
+    among: (low, now, high) => [low, high],
     text: "Buy a put below the price and a call above it. It is cheaper than a straddle, but the price must move further.",
   },
   {
     name: "Bull call spread",
     strikes: ["Call bought", "Call sold"],
     at: [1, 1.1],
+    needs: [[0], [0]],
+    among: (low, now, high) => [now, high],
     text: "Buy a call and sell a higher one. The sale cuts the cost and caps the profit.",
   },
   {
     name: "Butterfly",
     strikes: ["Low call bought", "Two calls sold", "High call bought"],
     at: [0.9, 1, 1.1],
+    needs: [[0], [0], [0]],
+    among: (low, now, high) => [now - (high - low) / 2, now, now + (high - low) / 2],
     text: "Buy a low and a high call, and sell two in the middle. It pays when the price ends near the middle.",
   },
   {
     name: "Iron condor",
     strikes: ["Put bought", "Put sold", "Call sold", "Call bought"],
     at: [0.85, 0.95, 1.05, 1.15],
+    needs: [[1], [1], [0], [0]],
+    among: (low, now, high) => [
+      low - (high - low) / 4,
+      low,
+      high,
+      high + (high - low) / 4,
+    ],
     text: "Sell a put and a call around the price, and buy one of each further out as protection. It pays when the price stays put.",
   },
   {
     name: "Covered call",
     strikes: ["Call sold"],
     at: [1.05],
+    needs: [[0]],
+    among: (low, now, high) => [high],
     text: "Own the share and sell a call above its price. The premium is income, but the upside is capped.",
   },
 ];
@@ -343,6 +368,31 @@ function addChoices(place, name, options) {
   }
 }
 
+function addMenus(place, menus) {
+  for (const [id, name] of menus) {
+    const box = element("div", { class: "box" }, element("select", { id, name }));
+    $(place).append(
+      element("div", { class: "field" }, element("label", { for: id }), box),
+    );
+  }
+}
+
+/** Gives a menu its label and its choices, or hides it if there is no label. */
+function showMenu(id, label, options, chosen) {
+  const menu = $(id);
+  menu.closest(".field").hidden = !label;
+  if (!label) return;
+  menu.closest(".field").querySelector("label").textContent = label;
+  const text = JSON.stringify(options);
+  if (menu.dataset.options !== text) {
+    menu.dataset.options = text;
+    menu.replaceChildren(
+      ...options.map(([value, name]) => element("option", { value }, name)),
+    );
+  }
+  menu.value = chosen;
+}
+
 /** The stress test is a table of radio buttons, so arrow keys move through it. */
 function addGrid() {
   const sign = (move) => (move > 0 ? "+" : move < 0 ? "\u2212" : "");
@@ -387,7 +437,7 @@ function showInputs() {
       slider.setAttribute("aria-label", `${text} slider`);
     }
   }
-  for (const name of ["put", "american", "position", "every", "cell"]) {
+  for (const name of ["put", "american", "position", "every", "cell", "quoted"]) {
     $(`${name}-${state[name]}`).checked = true;
   }
   for (const [box, sample] of Object.entries(samples)) {
@@ -428,8 +478,11 @@ function onInput({ target }) {
     state[key] = target.value;
   } else if (target.name in state) {
     const { value } = target;
-    state[target.name] = target.name === "every" ? value : Number(value);
+    const strike = STRIKES.indexOf(target.name);
+    if (strike >= 0) chooseStrike(strike, Number(value));
+    else state[target.name] = target.name === "every" ? value : Number(value);
     if (target.name === "position") centre();
+    if (target.name === "quoted") for (const key of STRIKES) state[key] = null;
   } else {
     return;
   }
@@ -470,6 +523,8 @@ function precise(value) {
 /** A price without needless decimals: 23,300 or 102.50. */
 const level = (strike) =>
   Number.isInteger(strike) ? decimals(strike, 0) : money(strike);
+/** A share price that comes out of a calculation: 25,266 or 112.39. */
+const place = (price) => (price >= 1e4 ? decimals(price, 0) : money(price));
 const percent = (value, digits = 1) => `${decimals(100 * value, digits)}%`;
 const percentAxis = (value, digits) => percent(value, Math.max(0, digits - 2));
 /** A chance in whole percents, except when it is almost none or certain. */
@@ -495,9 +550,18 @@ function attempt(calculate) {
 }
 const change = (value) => `${value >= 0 ? "Gains" : "Loses"} ${money(Math.abs(value))}`;
 
+/** Four key figures for something with these Greeks. */
+const greeks = (delta, gamma, vega, theta) => [
+  ["Delta", precise(delta), `${change(delta)} if the share price rises by 1`],
+  ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
+  ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
+  ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
+];
+
+/** Whole months or years in words, and any other time in days. */
 function duration(years) {
   const months = Math.round(12 * years);
-  if (months >= 1 && Math.abs(12 * years - months) < 0.05) {
+  if (months >= 1 && Math.abs(12 * years - months) < 1e-6) {
     return months % 12 ? plural(months, "month") : plural(months / 12, "year");
   }
   return plural(Math.max(1, Math.round(365 * years)), "day");
@@ -658,10 +722,7 @@ function showOption() {
       money(put ? strike - value : strike + value),
       `The buyer gains if the share price ends ${put ? "below" : "above"} this`,
     ],
-    ["Delta", precise(delta), `${change(delta)} if the share price rises by 1`],
-    ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
-    ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
-    ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
+    ...greeks(delta, gamma, vega, theta),
     ["Rho", precise(rho / 100), `${change(rho / 100)} if interest rates rise by 1 point`],
   ]);
 
@@ -750,6 +811,80 @@ function showImplied({ put, american, spot, strike, years, rate, dividend }) {
   }
 }
 
+/**
+ * What a position gains or loses at each share price: evenly spaced rows, and with
+ * them the corners of the picture, which lie at the strikes and the break-evens.
+ */
+function profitCurve(at, [min, max], corners) {
+  const even = rows(at(min, max, 241), 3);
+  const inside = corners.filter((s) => s > min && s < max).map((s) => at(s, s, 1));
+  return { even, points: [...even, ...inside].sort((a, b) => a[0] - b[0]) };
+}
+
+/** Says where a position makes money. */
+function moneyZone(what, { points }, evens, best) {
+  const at = (s) => points.findLast((row) => row[0] <= s)?.[1] ?? points[0][1];
+  const [low, high] = evens.map(place);
+  if (evens.length === 2) {
+    return at((evens[0] + evens[1]) / 2) > 0
+      ? `${what} makes money between ${low} and ${high}`
+      : `${what} makes money below ${low} or above ${high}`;
+  }
+  if (evens.length === 1) {
+    return `${what} makes money ${points.at(-1)[1] > 0 ? "above" : "below"} ${low}`;
+  }
+  return `${what} ${best > 0 ? "cannot lose" : "cannot make money"} at these prices`;
+}
+
+/** Draws a position on the last day, and if the share price moved there today. */
+function drawProfit(figure, { even, points }, evens, spot) {
+  const [min, max] = [points[0][0], points.at(-1)[0]];
+  const at = (s) => points.findLast((row) => row[0] <= s)?.[1] ?? points[0][1];
+  const results = points.flatMap(([, end, today]) => [end, today]);
+  const [bottom, top] = [Math.min(0, ...results), Math.max(0, ...results)];
+  const room = 0.07 * (top - bottom);
+  draw($(figure), {
+    x: { min, max, label: "Share price", format: decimals },
+    y: { min: bottom - room, max: top + room, format: decimals },
+    legend: [
+      { name: "On the last day", color: "var(--ink)" },
+      { name: "If the price moved there today", color: "var(--gain)" },
+    ],
+    areas: [
+      {
+        points: points.map(([s, end]) => [s, 0, Math.max(0, end)]),
+        color: "var(--gain-wash)",
+      },
+      {
+        points: points.map(([s, end]) => [s, Math.min(0, end), 0]),
+        color: "var(--loss-wash)",
+      },
+    ],
+    rules: [{ x: spot, label: "share price now" }],
+    lines: [
+      { points: points.map(([s, , today]) => [s, today]), color: "var(--gain)" },
+      { points: points.map(([s, end]) => [s, end]), color: "var(--ink)" },
+    ],
+    dots: evens
+      .filter((s) => s > min && s < max)
+      .map((s) => ({
+        x: s,
+        y: 0,
+        color: "var(--ink)",
+        label: place(s),
+        side: at(s * 1.01) > at(s * 0.99) ? "left" : "right",
+      })),
+    rows: even,
+    columns: [
+      { name: "Share price", format: place },
+      { name: "on the last day", format: money, color: "var(--ink)" },
+      { name: "today", format: money, color: "var(--gain)" },
+    ],
+  });
+}
+
+const limit = (amount) => (Number.isFinite(amount) ? money(amount) : "No limit");
+
 function showStrategy() {
   const { spot, years, vol, rate, dividend } = contract();
   const { name, text, strikes } = POSITIONS[state.position];
@@ -761,65 +896,17 @@ function showStrategy() {
 
   const min = Math.min(0.75 * spot, 0.92 * levels[0]);
   const max = Math.max(1.25 * spot, 1.08 * levels.at(-1));
-  const curve = rows(pricer.strategy_curve(...position, ...market, min, max, 241), 3);
-  const at = (s) => curve.findLast((row) => row[0] <= s)?.[1] ?? curve[0][1];
-
-  const what = `This ${name.toLowerCase()}`;
-  const [low, high] = evens.map(money);
+  const curve = profitCurve(
+    (...ends) => pricer.strategy_curve(...position, ...market, ...ends),
+    [min, max],
+    [...levels, ...evens],
+  );
   headline(
-    evens.length === 2
-      ? at((evens[0] + evens[1]) / 2) > 0
-        ? `${what} makes money between ${low} and ${high}`
-        : `${what} makes money below ${low} or above ${high}`
-      : evens.length === 1
-        ? `${what} makes money ${at(max) > 0 ? "above" : "below"} ${low}`
-        : `${what} ${best > 0 ? "cannot lose" : "cannot make money"} at these prices`,
+    moneyZone(`This ${name.toLowerCase()}`, curve, evens, best),
     `${text} ${cost >= 0 ? `It costs ${money(cost)}` : `You receive ${money(-cost)}`} today.`,
   );
+  drawProfit("chart-strategy", curve, evens, spot);
 
-  const results = curve.flatMap(([, end, today]) => [end, today]);
-  const [bottom, top] = [Math.min(0, ...results), Math.max(0, ...results)];
-  const room = 0.07 * (top - bottom);
-  draw($("chart-strategy"), {
-    x: { min, max, label: "Share price", format: decimals },
-    y: { min: bottom - room, max: top + room, format: decimals },
-    legend: [
-      { name: "On the last day", color: "var(--ink)" },
-      { name: "If the price moved there today", color: "var(--gain)" },
-    ],
-    areas: [
-      {
-        points: curve.map(([s, end]) => [s, 0, Math.max(0, end)]),
-        color: "var(--gain-wash)",
-      },
-      {
-        points: curve.map(([s, end]) => [s, Math.min(0, end), 0]),
-        color: "var(--loss-wash)",
-      },
-    ],
-    rules: [{ x: spot, label: "share price now" }],
-    lines: [
-      { points: curve.map(([s, , today]) => [s, today]), color: "var(--gain)" },
-      { points: curve.map(([s, end]) => [s, end]), color: "var(--ink)" },
-    ],
-    dots: evens
-      .filter((s) => s > min && s < max)
-      .map((s, i) => ({
-        x: s,
-        y: 0,
-        color: "var(--ink)",
-        label: money(s),
-        side: at(s * 1.01) > at(s * 0.99) ? "left" : "right",
-      })),
-    rows: curve,
-    columns: [
-      { name: "Share price", format: money },
-      { name: "on the last day", format: money, color: "var(--ink)" },
-      { name: "today", format: money, color: "var(--gain)" },
-    ],
-  });
-
-  const limit = (amount) => (Number.isFinite(amount) ? money(amount) : "No limit");
   figures("figures-strategy", [
     cost >= 0
       ? ["Cost", money(cost), "Paid today to open the position"]
@@ -827,10 +914,7 @@ function showStrategy() {
     ["Largest profit", limit(best), "On the last day"],
     ["Largest loss", limit(worst), "On the last day"],
     ["Chance of profit", percent(chance, 0), "If the assumptions below hold"],
-    ["Delta", precise(delta), `${change(delta)} if the share price rises by 1`],
-    ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
-    ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
-    ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
+    ...greeks(delta, gamma, vega, theta),
   ]);
 }
 
@@ -918,9 +1002,7 @@ function showPortfolio() {
       "The average of the worst one in a hundred",
     ],
     ["Delta", amount(delta), `${change(delta)} if the share price rises by 1${trade}`],
-    ["Gamma", precise(gamma), "Change in delta if the share price rises by 1"],
-    ["Vega", precise(vega / 100), `${change(vega / 100)} if volatility rises by 1 point`],
-    ["Theta", precise(theta / 365), `${change(theta / 365)} with each day that passes`],
+    ...greeks(delta, gamma, vega, theta).slice(1),
   ]);
 
   const [swing, , words] = SWINGS[Math.floor(state.cell / MOVES.length)];
@@ -1214,6 +1296,8 @@ function showDensity(model, vol) {
 
 const CHAIN = ["chain", "chainDays", "chainSpot", "chainRate", "chainDividend"];
 let chain; // what the library's current quotes say
+const STRIKES = ["q0", "q1", "q2", "q3"]; // of the position at the quoted prices
+let offered; // the strikes in their menus
 
 /**
  * The quotes in the box, and the market they point to where nobody typed it. They
@@ -1292,10 +1376,11 @@ function fitChain() {
     Object.assign(quotes[i], { vol, used, spare, wrong });
   });
   const [fitted, problem] = attempt(() => rows(pricer.fit_chain(), 2));
-  for (const quote of quotes) {
-    const { strike, years } = quote;
-    quote.fitted = problem ? NaN : pricer.surface_curve(years, strike, strike, 1)[1];
-  }
+  const judged = problem ? [] : rows(pricer.chain_by_curves(), 3);
+  quotes.forEach((quote, i) => {
+    const [curve, worth, error] = judged[i] ?? [NaN, NaN, NaN];
+    Object.assign(quote, { fitted: curve, worth, error });
+  });
   const curved = (fitted ?? []).map(([years]) => years);
   chain.fit = {
     problem,
@@ -1453,6 +1538,8 @@ function showQuotes() {
     headline(`The market expects ${low} to ${high} in ${duration(years)}`, summary);
   }
   showEnds();
+  showExpected();
+  showPosition();
   showCurves(good, apart.length > 0);
   showChecks();
   showGap();
@@ -1535,6 +1622,219 @@ function showEnds() {
   $("ends-text").textContent =
     `The chance to end between ${level(low)} and ${level(high)} is ${chance(upper - lower)}. Below it is ${chance(lower)}, and above ${chance(1 - upper)}.` +
     (guess ? " This reaches beyond the strikes quoted, so treat it as a guess." : "");
+}
+
+/** The volatility that options of all strikes expect together, as in India VIX. */
+function showExpected() {
+  const { spot } = openChain();
+  const { problem, curved } = fitChain();
+  const [found] = problem ? [] : attempt(() => pricer.surface_expected_vol(endYears()));
+  $("expected").hidden = !found;
+  if (!found) return;
+
+  const years = endYears();
+  const [vol, formula] = found;
+  const move = (share, text) => [
+    level(Number((share * spot).toPrecision(3))),
+    `${percent(share)} ${text}`,
+  ];
+  figures("figures-quotes", [
+    [
+      "Expected volatility",
+      percent(vol, 2),
+      `For the next ${duration(years)}, by the options of all strikes together`,
+    ],
+    [
+      "As India VIX does it",
+      Number.isNaN(formula) ? "None" : percent(formula, 2),
+      Number.isNaN(formula)
+        ? "The table has too few pairs of a call and a put"
+        : "From the strikes in the table alone, without those between and beyond",
+    ],
+    ["On a typical day", ...move(vol / Math.sqrt(252), "up or down")],
+    ["By the last day", ...move(vol * Math.sqrt(years), "up or down in all")],
+  ]);
+  const month = 30 / 365;
+  const inside = month > curved[0] - 1e-9 && month < curved.at(-1) + 1e-9;
+  $("month-text").textContent =
+    inside && Math.abs(years - month) > 1e-9
+      ? `For the next 30 days, which is what India VIX looks at, the expected volatility is ${percent(pricer.surface_expected_vol(month)[0], 2)}.`
+      : "On average, stock indexes have moved less than their options expected.";
+}
+
+/**
+ * The strikes that a position at the quoted prices can have, and the ones it has.
+ * Null if there are too few quotes for it.
+ */
+function quotedStrikes() {
+  const { quotes, strikes, spot } = openChain();
+  const { needs, among } = POSITIONS[state.quoted];
+  const years = endYears();
+  const listed = quotes.filter((q) => q.years === years);
+  const byName = new Map(listed.map((q) => [`${q.put} ${q.strike}`, q]));
+  const options = (i, strike) => needs[i].map((put) => byName.get(`${put} ${strike}`));
+
+  // The strikes must rise, so each leaves room for the others.
+  const all = needs.map((_, i) => strikes.filter((k) => options(i, k).every(Boolean)));
+  let end = -Infinity;
+  const least = all.map((list) => (end = list.find((k) => k > end) ?? Infinity));
+  end = Infinity;
+  const most = all.toReversed().map((list) => (end = list.findLast((k) => k < end) ?? 0));
+  const choices = all.map((list, i) =>
+    list.filter((k) => k >= least[i] && k <= most.at(-1 - i)),
+  );
+  if (choices.some((list) => !list.length)) return null;
+
+  // Without a choice, take strikes near the usual ones that trade close to their
+  // worth. In the money, the gap between bid and ask can be wide.
+  const wrong = (i, strike) => options(i, strike).some((q) => q.wrong);
+  const sound = (i, strike) => options(i, strike).every((q) => q.used || q.spare);
+  const dear = (i, strike) =>
+    options(i, strike).reduce((sum, q) => sum + Math.abs(q.price - q.worth) + q.error, 0);
+  const best = (list, off) => list.reduce((a, b) => (off(b) < off(a) ? b : a));
+  const [low, high] = likelyRange();
+  const usual = among(low, spot, high);
+  const wanted = STRIKES.map((key) => state[key]);
+  const chosen = [];
+  choices.forEach((list, i) => {
+    const free = list.filter((k) => k > (chosen[i - 1] ?? 0));
+    const good = free.filter((k) => sound(i, k));
+    chosen.push(
+      wanted[i] == null
+        ? best(good.length ? good : free, (k) => Math.abs(k - usual[i]) + 10 * dear(i, k))
+        : best(free, (k) => Math.abs(k - wanted[i])),
+    );
+  });
+
+  // The outer strikes of a butterfly or a condor should lie equally far out.
+  const last = chosen.length - 1;
+  if (last > 1 && wanted[0] == null && wanted[last] == null) {
+    const [down, up] = [chosen[1], chosen[last - 1]];
+    const below = choices[0].filter((k) => k < down && sound(0, k));
+    const above = choices[last].filter((k) => k > up && sound(last, k));
+    const pairs = below.flatMap((a) => above.map((b) => [a, b]));
+    const width = usual[1] - usual[0];
+    const off = ([a, b]) =>
+      10 * (Math.abs(b - up - (down - a)) + dear(0, a) + dear(last, b)) +
+      Math.abs((b - up + down - a) / 2 - width);
+    if (pairs.length) [chosen[0], chosen[last]] = best(pairs, off);
+  }
+  return { choices, chosen, wrong };
+}
+
+/** Chooses one strike of the position. The others only move if they are in its way. */
+function chooseStrike(place, strike) {
+  const { choices, chosen } = offered;
+  chosen[place] = strike;
+  for (let i = place - 1; i >= 0; i--) {
+    const next = chosen[i + 1];
+    if (chosen[i] >= next) chosen[i] = choices[i].findLast((k) => k < next);
+  }
+  for (let i = place + 1; i < chosen.length; i++) {
+    const before = chosen[i - 1];
+    if (chosen[i] <= before) chosen[i] = choices[i].find((k) => k > before);
+  }
+  chosen.forEach((k, i) => (state[STRIKES[i]] = k));
+}
+
+/** A position opened at the quoted prices, as the fitted curves judge it. */
+function showPosition() {
+  const { spot, source } = openChain();
+  const { problem, curved } = fitChain();
+  $("position-section").hidden = Boolean(problem);
+  if (problem) return;
+
+  const { name, strikes, text } = POSITIONS[state.quoted];
+  const years = endYears();
+  const found = (offered = quotedStrikes());
+  const dates = Object.entries(curved.map(duration));
+  showMenu("quoted-expiry", dates.length > 1 && "Expiry", dates, curved.indexOf(years));
+  STRIKES.forEach((id, i) => {
+    const mark = (k) => (found.wrong(i, k) ? `${level(k)}, looks wrong` : level(k));
+    const options = found?.choices[i]?.map((k) => [k, mark(k)]);
+    showMenu(id, options && strikes[i], options, found?.chosen[i]);
+  });
+  for (const id of ["chart-position", "figures-position", "position-details"]) {
+    $(id).hidden = !found;
+  }
+  if (!found) {
+    $("position-text").textContent =
+      `There are too few prices here for this position. ${text}`;
+    return;
+  }
+
+  const levels = found.chosen;
+  const position = [state.quoted, ...levels, ...Array(4 - levels.length).fill(0), years];
+  const [cost, worth, best, worst, sure, delta, gamma, vega, theta, count, ...rest] =
+    pricer.quoted_position(...position);
+  const legs = rows(rest.slice(0, 5 * count), 5);
+  const evens = rest.slice(5 * count);
+  const [least, most] = [0.003, 0.997].map((c) => pricer.surface_quantile(c, years)[0]);
+  const [first, last] = [
+    Math.min(least, spot, levels[0]),
+    Math.max(most, spot, levels.at(-1)),
+  ];
+  const room = 0.04 * (last - first);
+  const ends = [Math.max(0.5 * first, first - room), last + room];
+  const curve = profitCurve(
+    (...ends) => pricer.quoted_position_curve(...position, ...ends),
+    ends,
+    [...levels, ...evens],
+  );
+  const zone = moneyZone(`This ${name.toLowerCase()}`, curve, evens, best);
+  const doubtful = levels.filter((strike, i) => found.wrong(i, strike)).length;
+  const doubt =
+    doubtful > 1
+      ? "Some of its prices look old or wrong, so you may not get them."
+      : "One of its prices looks old or wrong, so you may not get it.";
+  $("position-text").textContent =
+    `${zone}${evens.length ? `, and the chance of that is ${chance(sure)}` : ""}.` +
+    (doubtful ? ` ${doubt}` : "");
+  drawProfit("chart-position", curve, evens, spot);
+
+  const trades = [
+    "At the listed prices",
+    "Buying at the ask and selling at the bid",
+    "At the prices of the last trades",
+  ][source];
+  // What comes in counts like what is paid, only the other way round.
+  const [side, kind, verb] = cost < 0 ? [-1, "Received", "get"] : [1, "Cost", "pay"];
+  const [paid, value] = [cost, worth].map((amount) => money(side * amount));
+  const gap = money(Math.abs(cost - worth));
+  const less = cost < worth === cost >= 0;
+  figures("figures-position", [
+    [kind, paid, trades],
+    ["Largest profit", limit(best), "On the last day"],
+    ["Largest loss", limit(worst), "On the last day"],
+    [
+      "By the curves",
+      value,
+      paid === value
+        ? `The same as you ${verb}`
+        : `You ${verb} ${gap} ${less ? "less" : "more"}`,
+    ],
+    ...greeks(delta, gamma, vega, theta),
+  ]);
+  showLegs(legs);
+}
+
+/** What each part of the position costs, and how much worse than the curves that is. */
+function showLegs(legs) {
+  const heads = ["", "Price", "Extra cost"];
+  const table = legs.map(([quantity, put, strike, price, worth]) => {
+    const two = Math.abs(quantity) === 2;
+    const option = `${level(strike)} ${put ? "put" : "call"}`;
+    const what = two ? `two ${option}s` : `the ${put < 0 ? "share" : option}`;
+    return element(
+      "tr",
+      {},
+      element("th", { scope: "row" }, `${quantity > 0 ? "Buy" : "Sell"} ${what}`),
+      element("td", {}, `${two ? "2 \u00d7 " : ""}${money(price)}`),
+      element("td", {}, money(quantity * (price - worth))),
+    );
+  });
+  const top = heads.map((name) => element("th", { scope: "col" }, name));
+  $("legs").replaceChildren(element("tr", {}, ...top), ...table);
 }
 
 /** The volatility behind each price, and the curve for each expiry. */
@@ -1937,10 +2237,12 @@ async function update() {
     // Without storage the inputs are simply not remembered.
   }
   $("main").classList.remove("broken");
+  $("position-section").inert = false;
   try {
     await SHOW[view](run);
   } catch (error) {
     $("main").classList.add("broken");
+    $("position-section").inert = true; // its menus belong to other quotes
     const titles = {
       quotes: "Those quotes can’t be read",
       portfolio: "That book can’t be read",
@@ -1994,7 +2296,7 @@ function restore() {
   for (const box of Object.keys(samples)) {
     if (typeof saved[box] === "string") state[box] = saved[box];
   }
-  for (const name of ["put", "american", "position", "cell"]) {
+  for (const name of ["put", "american", "position", "cell", "quoted"]) {
     if (!$(`${name}-${state[name]}`)) state[name] = DEFAULTS[name];
   }
 }
@@ -2005,7 +2307,7 @@ let saved; // when the first table in the box was saved, if it came from a file
 
 /** Puts other quotes in the box. They come with a market of their own. */
 function changeQuotes(text) {
-  const others = ["gapStrike", "gapDays", "endLow", "endHigh"];
+  const others = ["gapStrike", "gapDays", "endLow", "endHigh", ...STRIKES];
   for (const key of [...CHAIN, ...others]) state[key] = null;
   Object.assign(state, { chain: text, endExpiry: 0 });
   setExpiry("");
@@ -2211,6 +2513,15 @@ async function start() {
     "position",
     POSITIONS.map(({ name }, i) => [i, name]),
   );
+  addChoices(
+    "quoted-positions",
+    "quoted",
+    POSITIONS.map(({ name }, i) => [i, name]),
+  );
+  addMenus("quoted-fields", [
+    ["quoted-expiry", "endExpiry"],
+    ...STRIKES.map((key) => [key, key]),
+  ]);
   addChoices(
     "every",
     "every",

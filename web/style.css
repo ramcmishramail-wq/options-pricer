@@ -154,6 +154,11 @@ main {
 .more section > p {
   max-width: 72ch;
 }
+#quoted-positions,
+#quoted-fields,
+#figures-position {
+  margin-top: 16px;
+}
 .more section > p + figure,
 .more section > p + .bars,
 .more section > p + .fields,
@@ -296,7 +301,7 @@ th {
   font-weight: 500;
   color: var(--ink);
 }
-:is(#holdings, #rates) th:first-child {
+:is(#holdings, #rates, #legs) th:first-child {
   text-align: left;
 }
 #holdings,
@@ -307,7 +312,7 @@ th {
 #rates :is(th, td) {
   padding-right: 14px;
 }
-#rates :is(th, td):last-child {
+:is(#rates, #legs) :is(th, td):last-child {
   padding-right: 0;
 }
 #rates [scope="col"] {
@@ -320,6 +325,15 @@ th {
 .scroll + .note,
 .bars + .note {
   margin-top: 12px;
+}
+#position-details {
+  row-gap: 0;
+}
+#position-details .note {
+  margin-top: 5px;
+}
+.note a {
+  white-space: nowrap;
 }
 .stale {
   opacity: 0.35;
@@ -538,8 +552,10 @@ form section > label {
   border-color: var(--gain);
   box-shadow: 0 1px 0 var(--gain);
 }
-.box input {
+.box input,
+.box select {
   flex: 1;
+  min-width: 0;
   height: 44px;
   padding: 0;
   border: 0;
@@ -547,6 +563,8 @@ form section > label {
   background: none;
   color: inherit;
   font: 20px var(--sans);
+}
+.box input {
   appearance: textfield;
 }
 .box input::-webkit-inner-spin-button {
@@ -624,6 +642,7 @@ textarea {
 .answer {
   margin-block: 14px;
   font-size: 18px;
+  text-wrap: pretty;
 }
 
 /* Horizontal bars and the method comparison */
@@ -752,6 +771,9 @@ footer p {
 @media (max-width: 700px) {
   .columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+  #position-details .note {
+    margin-top: 16px;
   }
   .figures,
   .figures.three {

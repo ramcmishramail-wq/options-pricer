@@ -13,13 +13,13 @@ use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::heston::VolQuote;
 use options_pricer::parity::{self, Parity};
 use options_pricer::portfolio::{self, Book, Change, Holding};
-use options_pricer::strategy::Strategy;
+use options_pricer::strategy::{Instrument, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    black_scholes, heston, implied_vol, monte_carlo, ForwardCurve, HestonParams, Market, McConfig,
-    OptionKind, PricingError, Style, Vanilla,
+    black_scholes, heston, implied_vol, monte_carlo, vol_index, ForwardCurve, HestonParams, Market,
+    McConfig, OptionKind, PricingError, Style, Vanilla,
 };
 use std::cell::RefCell;
 use std::error::Error;
@@ -32,13 +32,21 @@ thread_local! {
     static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     /// Read by [`open_chain`] and used by the functions after it.
     static QUOTES: RefCell<Vec<Quote>> = const { RefCell::new(Vec::new()) };
-    /// The market behind the quotes and those worth following, found by
-    /// [`screen_chain`] and used by [`fit_chain`].
-    static SCREENED: RefCell<Option<(ForwardCurve, Vec<VolQuote>)>> = const { RefCell::new(None) };
+    /// Found by [`screen_chain`] and used by the functions after it.
+    static SCREENED: RefCell<Option<Screened>> = const { RefCell::new(None) };
     /// Fitted by [`fit_chain`] and read by the functions after it.
     static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
     /// Read by [`read_book`] and used by the functions after it.
     static BOOK: RefCell<Option<Book>> = const { RefCell::new(None) };
+}
+
+/// What the quotes are good for.
+struct Screened {
+    market: ForwardCurve,
+    /// The volatilities that the curves follow.
+    used: Vec<VolQuote>,
+    /// The quotes whose prices are neither vague nor wrong.
+    trusted: Vec<Quote>,
 }
 
 /// Makes room for `len` bytes of text and returns where to write them.
@@ -737,7 +745,15 @@ pub extern "C" fn screen_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
         };
         let verdicts = chain::screen(&m, quotes);
         let used = verdicts.iter().filter_map(Verdict::used).collect();
-        SCREENED.with(|s| *s.borrow_mut() = Some((m, used)));
+        let good = |verdict: &Verdict| matches!(verdict, Verdict::Used(_) | Verdict::Spare(_));
+        let judged = quotes.iter().zip(&verdicts);
+        let trusted = judged.filter(|(_, verdict)| good(verdict));
+        let screened = Screened {
+            market: m,
+            used,
+            trusted: trusted.map(|(quote, _)| *quote).collect(),
+        };
+        SCREENED.with(|s| *s.borrow_mut() = Some(screened));
         Ok(verdicts
             .iter()
             .flat_map(|v| [v.vol().map_or(f64::NAN, |vol| vol.vol), place(v)])
@@ -752,7 +768,7 @@ pub extern "C" fn fit_chain() -> i32 {
     reply(|| {
         SURFACE.with(|s| *s.borrow_mut() = None);
         let surface = SCREENED.with(|s| match &*s.borrow() {
-            Some((m, used)) => Ok(Surface::fit(m, used)?),
+            Some(screened) => Ok(Surface::fit(&screened.market, &screened.used)?),
             None => Err(Box::<dyn Error>::from("there are no quotes yet")),
         })?;
         let summary = surface
@@ -772,6 +788,10 @@ fn with_surface(calculate: impl FnOnce(&Surface) -> Answer<Vec<f64>>) -> i32 {
             None => Err("no volatility surface has been fitted".into()),
         })
     })
+}
+
+fn with_quoted(calculate: impl FnOnce(&Surface, &[Quote]) -> Answer<Vec<f64>>) -> i32 {
+    with_surface(|surface| QUOTES.with(|q| calculate(surface, &q.borrow())))
 }
 
 /// Strike, volatility and the chance to end below that strike, as the fitted
@@ -815,5 +835,112 @@ pub extern "C" fn surface_arbitrage() -> i32 {
                 Arbitrage::Calendar { strike, near, far } => [strike, near, far],
             })
             .collect())
+    })
+}
+
+/// What the fitted curves say about each quote in the chain: its volatility, its
+/// price, and how far the quoted price may be off, such as half the bid-ask gap.
+#[no_mangle]
+pub extern "C" fn chain_by_curves() -> i32 {
+    with_quoted(|surface, quotes| {
+        let mut out = Vec::new();
+        for quote in quotes {
+            let option = &quote.option;
+            let vol = surface.vol(option.strike, option.expiry)?;
+            out.extend([vol, surface.price(option)?, quote.error]);
+        }
+        Ok(out)
+    })
+}
+
+/// The volatility that all options expect together until some time from now: by the
+/// fitted curves, and by the formula of India VIX from the strikes in the chain. The
+/// second is not a number (NaN) if there are too few of them.
+#[no_mangle]
+pub extern "C" fn surface_expected_vol(years: f64) -> i32 {
+    with_surface(|surface| {
+        let formula = SCREENED.with(|s| {
+            let screened = s.borrow();
+            let screened = screened.as_ref()?;
+            let strips = vol_index::strips(&screened.market, &screened.trusted).ok()?;
+            vol_index::over(&strips, years).ok()
+        });
+        Ok(vec![
+            surface.expected_vol(years)?,
+            formula.unwrap_or(f64::NAN),
+        ])
+    })
+}
+
+/// A position opened at the prices of the chain, after [`fit_chain`]: its cost, what
+/// it is worth by the curves, largest profit, largest loss (infinite when
+/// unlimited), chance of profit, delta, gamma, vega and theta. Then come the number
+/// of its parts and, for each, the quantity, 1 for a put, 0 for a call or -1 for the
+/// share, the strike, what one costs or brings in, and what it is worth. The
+/// break-even spots are at the end.
+#[no_mangle]
+pub extern "C" fn quoted_position(id: i32, k1: f64, k2: f64, k3: f64, k4: f64, years: f64) -> i32 {
+    with_quoted(|surface, quotes| {
+        let position = position(id, [k1, k2, k3, k4], years)?;
+        let spot = surface.spot();
+        let cost = position.cost(quotes, spot)?;
+        let (p, g) = (
+            position.profile_at(cost, surface)?,
+            position.greeks(surface)?,
+        );
+        let mut out = vec![
+            cost,
+            position.value(surface)?,
+            p.max_profit.unwrap_or(f64::INFINITY),
+            p.max_loss.unwrap_or(f64::INFINITY),
+            p.chance_of_profit,
+            g.delta,
+            g.gamma,
+            g.vega,
+            g.theta,
+            position.legs().len() as f64,
+        ];
+        for leg in position.legs() {
+            let (put, strike) = match leg.instrument {
+                Instrument::Option(o) => (f64::from(u8::from(o.kind == OptionKind::Put)), o.strike),
+                Instrument::Underlying => (-1.0, 0.0),
+            };
+            let price = leg.price(quotes, spot)?;
+            out.extend([
+                leg.quantity,
+                put,
+                strike,
+                price,
+                leg.value_at(spot, surface)?,
+            ]);
+        }
+        out.extend(p.break_evens);
+        Ok(out)
+    })
+}
+
+/// Spot, profit at expiry and profit if the spot moved there today, for a position
+/// opened at the prices of the chain. Each option keeps its volatility.
+#[no_mangle]
+pub extern "C" fn quoted_position_curve(
+    id: i32,
+    k1: f64,
+    k2: f64,
+    k3: f64,
+    k4: f64,
+    years: f64,
+    low: f64,
+    high: f64,
+    count: i32,
+) -> i32 {
+    with_quoted(|surface, quotes| {
+        let position = position(id, [k1, k2, k3, k4], years)?;
+        let cost = position.cost(quotes, surface.spot())?;
+        let mut out = Vec::new();
+        for x in spread(low, high, count) {
+            let today = position.value_at(x, surface)?;
+            out.extend([x, position.payoff(x) - cost, today - cost]);
+        }
+        Ok(out)
     })
 }

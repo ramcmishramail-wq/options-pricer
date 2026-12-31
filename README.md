@@ -109,7 +109,7 @@ Volatility recovered from the price: 25.00%
 
 ![The page showing the profit and loss of an iron condor](docs/page.png)
 
-The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, what the prices in an option table say about the future share price, and a race between the pricing methods.
+The page has seven views: one option with its Greeks and exercise boundary, multi-leg strategies, the risk of a whole portfolio, a hedging simulator, the volatility smile, what the prices in an option table say about the future share price and about a position opened at them, and a race between the pricing methods.
 
 Its source is in `web/`. To run it yourself, build it and open <http://localhost:8000>. The build needs `rustup`, which it uses to fetch the WebAssembly target.
 
@@ -304,9 +304,13 @@ This condor brings in 82.55 and ends with a profit in about 3 cases out of 4. Th
 
 One file can hold several tables too. Put a line such as `Expiry 30d` above each, and leave out `--expiry`.
 
-[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) reads such tables without a command line. Under "Your quotes", paste a table or open its file, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that, so several such files can be opened at once. "Add another expiry" puts one more table beside those you have. The page takes everything else from the prices, and the tables stay on your device.
+[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Under "Your quotes", paste a table or open its file, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that, so several such files can be opened at once. "Add another expiry" puts one more table beside those you have. The page takes everything else from the prices, and the tables stay on your device.
 
 ![The page with the chances that the sample tables give to each final share price](docs/quotes.png)
+
+Further down the page, choose one of six positions and its strikes. The page suggests strikes whose prices are close to what the curves say, and shows how much extra each option costs. For options in the money that can be a lot, because few people trade them.
+
+![An iron condor at the prices of the sample tables, with its break-evens and the chance of a profit](docs/position.png)
 
 The tables in [`data/sample_table.csv`](data/sample_table.csv) and [`data/sample_table_later.csv`](data/sample_table_later.csv) are made up by [`examples/sample_table.rs`](examples/sample_table.rs), with an interest rate of 6.5%. Three of the prices are old on purpose, and the command found all three. The options expire too soon to pin down the rate, but the curves do not depend on it: the forward prices are what counts.
 
@@ -322,7 +326,7 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error. The value of a position must be the average of what it pays, by the chances that give its chance of profit.
 - **Against theory:** the chances and the expected volatility read from the quotes of a known model are the model's own, simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 - **Against QuantLib:** 1,050 random contracts priced by [QuantLib](https://www.quantlib.org), an independent and widely used library. [`generate.py`](tests/quantlib/generate.py) makes them, and can make more.
-- **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, opens files, pastes tables, and reloads it. Without Chrome, that part is skipped.
+- **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, opens files, pastes tables, chooses strikes, and reloads it. Without Chrome, that part is skipped.
 
 ```sh
 cargo test

@@ -1,6 +1,6 @@
 [package]
 name = "options-pricer-web"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.74"
 description = "Browser bindings for options-pricer"

@@ -643,21 +643,16 @@ fn strategy_at_quotes(mut a: Args) -> CliResult<String> {
     let _ = writeln!(out, " {title:<23}{:>10}{:>10}", "price", "curve");
     let mut gap = 0.0;
     for leg in strategy.legs() {
-        let (price, curve, remark) = match leg.instrument {
-            Instrument::Underlying => (surface.spot(), surface.spot(), ""),
-            Instrument::Option(o) => {
-                let (quote, verdict) = chain.find(&o)?;
-                let remark = match verdict {
-                    Verdict::Odd(_) | Verdict::Impossible(_) => {
-                        "  looks old or wrong, so you may not get it"
-                    }
-                    _ => "",
-                };
-                gap += leg.quantity.abs() * quote.error;
-                let price = quote.price + leg.quantity.signum() * quote.error;
-                (price, surface.price(&o).map_err(say)?, remark)
+        let mut remark = "";
+        if let Instrument::Option(o) = leg.instrument {
+            let (quote, verdict) = chain.find(&o)?;
+            gap += leg.quantity.abs() * quote.error;
+            if matches!(verdict, Verdict::Odd(_) | Verdict::Impossible(_)) {
+                remark = "  looks old or wrong, so you may not get it";
             }
-        };
+        }
+        let price = leg.price(&chain.quotes, surface.spot()).map_err(say)?;
+        let curve = leg.value_at(surface.spot(), &surface).map_err(say)?;
         let _ = writeln!(
             out,
             "{:>+4}  {:<18}{:>10}{:>10}{remark}",
@@ -669,7 +664,9 @@ fn strategy_at_quotes(mut a: Args) -> CliResult<String> {
     }
     let cost = strategy.cost(&chain.quotes, surface.spot()).map_err(say)?;
     let worth = strategy.value(&surface).map_err(say)?;
-    let mut about_cost = vec![("By the curves", fixed(worth.abs(), 4))];
+    // Counted like the line above it, which is a cost or a credit.
+    let worth = if cost < 0.0 { -worth } else { worth };
+    let mut about_cost = vec![("By the curves", fixed(worth, 4))];
     if chain.source == Source::BidAsk {
         let note = "  for buying at the ask and selling at the bid";
         about_cost.push(("Bid-ask gap", fixed(gap, 4) + note));
