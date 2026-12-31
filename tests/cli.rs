@@ -297,6 +297,59 @@ fn quotes_tell_how_likely_each_final_price_is() {
 }
 
 #[test]
+fn all_options_expect_one_volatility() {
+    let one = "--file data/sample_table.csv --expiry 30d";
+    let two = "--file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d";
+    let numbers = |out: &str, start: &str| -> Vec<f64> {
+        let line = out.lines().find(|l| l.starts_with(start));
+        let line = line.unwrap_or_else(|| panic!("no `{start}` in {out}"));
+        let words = line[start.len()..].split_whitespace();
+        words
+            .map(|w| w.trim_end_matches('%').parse().unwrap())
+            .collect()
+    };
+    // The prices are made up with volatilities of 13.44% and 13.61% behind them.
+    let out = ok(&format!("index {two}"));
+    for (expiry, truth) in [("  0.082", 13.44), ("  0.159", 13.61)] {
+        let found = numbers(&out, expiry);
+        assert!((found[4] - truth).abs() < 0.03, "{found:?}");
+        assert!((found[3] - truth).abs() < 0.3, "{found:?}");
+    }
+    let month = numbers(&out, "Volatility for the next 30 days");
+    assert_eq!(month, numbers(&out, "  0.082")[3..]);
+    let day = numbers(&out, "Move on a typical day");
+    assert!((day[1] - month[1] / 252_f64.sqrt()).abs() < 0.01, "{out}");
+    assert!(!out.contains("guess"), "{out}");
+
+    // Half a month later, in between.
+    let out = ok(&format!("index {two} --days 44"));
+    let between = numbers(&out, "Volatility for the next 44 days");
+    assert!(month[1] < between[1] && between[1] < 13.63, "{out}");
+    // Outside the expiries.
+    let soon = ok(&format!("index {one} --days 7"));
+    let late = ok(&format!("index {one} --days 90"));
+    assert!(soon.contains("No option here expires that soon, so this is a guess."));
+    assert!(late.contains("No option here expires that late, so this is a guess."));
+
+    // The formula needs a strike with both a call and a put.
+    let list = "type,strike,expiry,price\ncall,90,0.5,13.50\ncall,95,0.5,9.87\n\
+                call,100,0.5,6.89\ncall,105,0.5,4.58\ncall,110,0.5,2.91";
+    let list = temporary("calls.csv", list);
+    let out = ok(&format!(
+        "index --file {list} --spot 100 --rate 5% --dividend 0"
+    ));
+    std::fs::remove_file(list).unwrap();
+    let row = out.lines().find(|l| l.starts_with("  0.500")).unwrap();
+    assert!(row.contains(" - "), "{out}");
+    let month = "Volatility for the next 30 days";
+    let row = out.lines().find(|l| l.starts_with(month)).unwrap();
+    assert!(row.contains(" - ") && row.ends_with('%'), "{out}");
+
+    fails(&format!("index {one} --days 0"), "--days is 0");
+    fails(&format!("index {one} --days soon"), "is not a number");
+}
+
+#[test]
 fn a_book_is_valued_and_its_change_explained() {
     let market = "--file data/sample_book.csv --spot 100 --rate 4% --dividend 1%";
     let out = ok(&format!("book {market} --days 5 --confidence 97.5%"));

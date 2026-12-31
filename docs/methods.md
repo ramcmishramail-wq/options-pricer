@@ -287,6 +287,38 @@ with the $g$ from above. That is why a curve with butterfly arbitrage cannot be 
 
 They also speak about the day of expiry only. The chance that the spot touches a distant level at some time before is roughly twice as high.
 
+## A volatility index
+
+India VIX and the American VIX sum up the options of all strikes in one number: the volatility that they expect together for the next 30 days. This takes no model (Demeterfi, Derman, Kamal and Zou). At every strike $K$ buy $2/K^2$ of the option out of the money, a put below the forward price or a call above it. At expiry the whole lot pays
+
+```math
+2\int_0^F \frac{(K - S_T)^+}{K^2}\,dK + 2\int_F^\infty \frac{(S_T - K)^+}{K^2}\,dK = 2\,\frac{S_T - F}{F} - 2\ln\frac{S_T}{F} .
+```
+
+On average the first term on the right is zero. The second is, on average, the variance that the spot goes through on its way, by whatever path, as long as it does not jump. So what the lot costs, with interest until the expiry added, is the variance that the market expects. The exchanges add up the strikes that there are:
+
+```math
+\sigma^2 = \frac2T \sum_i \frac{\Delta K_i}{K_i^2}\, e^{rT} Q(K_i) - \frac1T\left(\frac{F}{K_0} - 1\right)^2 .
+```
+
+$Q$ is the price of the option out of the money, and $\Delta K_i$ is half the distance between the strikes on either side. $K_0$ is the strike next below the forward price, where the call and the put count half each, and the last term makes up for its distance from $F$. For 30 days, $\sigma^2 T$ is read off a straight line between the two expiries around that date. The function `vol_index::strips` does this. It reproduces the worked example in NSE's white paper up to the rounding of the printed steps.
+
+**What the sum misses.** It knows nothing of the strikes beyond the last ones (Jiang and Tian). `Surface::expected_vol` takes the integral over the fitted curve instead. Each line below sums up 800 simulated option tables with bid and ask prices, for 7, 30 and 58 days. Half of them come from Heston models and half from a market that may jump. The numbers are typical errors in volatility points, where the right answer is about 17:
+
+| Strikes reach out to | Formula, Heston | Curves, Heston | Formula, jumps | Curves, jumps |
+|---|---|---|---|---|
+| 1.5 standard deviations | 0.57 | 0.02 | 0.69 | 0.14 |
+| 2 standard deviations | 0.22 | 0.01 | 0.32 | 0.11 |
+| 3 standard deviations | 0.04 | 0.00 | 0.07 | 0.05 |
+
+The formula is nearly always too low. If volatility keeps bending up beyond the last strike, the curves are too low as well, though less so, because no quote tells them.
+
+The curves are not used as they are beyond the last strikes. Now and then one turns up steeply there. That does not matter for the options near its strikes, but a sum over all strikes can then come out many times too high, or have no end. So from the last strike on, total variance goes on in a straight line, or stays level if it was falling.
+
+**The published index** differs in the details. India VIX takes the price of the NIFTY future as the forward price, replaces prices with a gap of more than 30% between bid and ask by a smooth curve through the others, and counts the time in minutes. The library reads the forward price from the calls and the puts, and leaves out prices that look old.
+
+**What it means.** The number is for a whole year. Divide it by $\sqrt{252}$ for the move on a typical trading day, or multiply it by $\sqrt T$ for the typical move until the expiry. Like the chances above, it is not a forecast. For five American stock indexes from 1996 to 2003, options [expected more variance on average than there was](https://engineering.nyu.edu/sites/default/files/2019-01/CarrReviewofFinStudiesMarch2009-a.pdf) (Carr and Wu). Those who sell protection want to be paid for the risk.
+
 ## Discrete hedging
 
 Sell one option for its Black-Scholes price, hold $\Delta$ shares, and adjust only $n$ times. The final profit is then random. If volatility was forecast correctly its mean is about zero, and its standard deviation is roughly (Derman and Kamal)

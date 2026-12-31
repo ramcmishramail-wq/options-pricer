@@ -199,16 +199,15 @@ fn local_volatility_reprices_the_surface() {
 #[test]
 fn flat_surface_has_flat_local_volatility() {
     let m = Market::new(100.0, 0.03, 0.0, 0.0);
-    let flat = |expiry: f64| Slice {
-        expiry,
-        svi: Svi {
+    let flat = |expiry: f64| {
+        let svi = Svi {
             a: 0.04 * expiry,
             b: 0.0,
             rho: 0.0,
             m: 0.0,
             s: 0.1,
-        },
-        rmse: 0.0,
+        };
+        Slice::known(expiry, svi)
     };
     let surface = Surface::from_slices(&m, vec![flat(1.0), flat(0.5)]).unwrap();
     for (spot, time) in [(80.0, 0.1), (100.0, 0.7), (130.0, 3.0)] {
@@ -222,18 +221,14 @@ fn arbitrage_is_reported() {
     let m = Market::new(100.0, 0.0, 0.0, 0.0);
     // Axel Vogt's example, from Gatheral and Jacquier (2014): a smooth-looking
     // slice whose density goes negative.
-    let vogt = Slice {
-        expiry: 1.0,
-        svi: Svi {
-            a: -0.0410,
-            b: 0.1331,
-            rho: 0.3060,
-            m: 0.3586,
-            s: 0.4153,
-        },
-        rmse: 0.0,
+    let vogt = Svi {
+        a: -0.0410,
+        b: 0.1331,
+        rho: 0.3060,
+        m: 0.3586,
+        s: 0.4153,
     };
-    let surface = Surface::from_slices(&m, vec![vogt]).unwrap();
+    let surface = Surface::from_slices(&m, vec![Slice::known(1.0, vogt)]).unwrap();
     let found = surface.arbitrage(8.0);
     assert!(
         matches!(found[..], [Arbitrage::Butterfly { .. }]),
@@ -256,16 +251,15 @@ fn arbitrage_is_reported() {
     assert!(fitted.slices()[0].rmse < 0.01, "{:?}", fitted.slices());
 
     // Falling total variance.
-    let level = |expiry, a| Slice {
-        expiry,
-        svi: Svi {
+    let level = |expiry, a| {
+        let svi = Svi {
             a,
             b: 0.01,
             rho: 0.0,
             m: 0.0,
             s: 0.2,
-        },
-        rmse: 0.0,
+        };
+        Slice::known(expiry, svi)
     };
     let surface = Surface::from_slices(&m, vec![level(0.5, 0.05), level(1.0, 0.04)]).unwrap();
     assert!(matches!(
@@ -331,14 +325,7 @@ fn curves_that_turn_negative_are_refused() {
         m: 0.0,
         s: 0.1,
     };
-    let surface = |svi| {
-        let slice = Slice {
-            expiry: 1.0,
-            svi,
-            rmse: 0.0,
-        };
-        Surface::from_slices(&m, vec![slice])
-    };
+    let surface = |svi| Surface::from_slices(&m, vec![Slice::known(1.0, svi)]);
     assert!(surface(good).is_ok());
     for bad in [
         Svi { a: -0.02, ..good },

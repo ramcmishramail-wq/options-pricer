@@ -15,6 +15,7 @@
 //! | [`heston`] | stochastic volatility: pricing, simulation, calibration |
 //! | [`strategy`] | multi-leg positions |
 //! | [`surface`] | SVI volatility surface, arbitrage checks, local volatility |
+//! | [`vol_index`] | the volatility that all options expect together, as India VIX shows it |
 //! | [`hedging`] | profit and loss of a delta hedge run in discrete steps |
 //! | [`table`] | option prices from CSV files and from the tables of exchanges |
 //! | [`chain`] | volatilities from quotes, without the old and wrong ones |
@@ -44,6 +45,7 @@ pub mod surface;
 pub mod table;
 pub mod tree;
 mod types;
+pub mod vol_index;
 
 pub use black_scholes::Greeks;
 pub use heston::HestonParams;

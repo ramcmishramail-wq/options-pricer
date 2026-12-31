@@ -14,8 +14,8 @@ use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    asian, black_scholes, heston, implied_vol, monte_carlo, ForwardCurve, Greeks, HestonParams,
-    Market, McConfig, McResult, OptionKind, Style, Vanilla,
+    asian, black_scholes, heston, implied_vol, monte_carlo, vol_index, ForwardCurve, Greeks,
+    HestonParams, Market, McConfig, McResult, OptionKind, Style, Vanilla,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,7 +57,9 @@ COMMANDS
   smile     Volatility of each quote in it, with a Heston fit
   chances   How likely the quotes make each final share price
                                         [--levels 90,110]
-            These four read --spot, --rate and --dividend from the quotes if
+  index     The volatility that all of them expect together, as in India VIX
+                                        [--days 30]
+            These five read --spot, --rate and --dividend from the quotes if
             they are missing. The file can also be the option table of an
             exchange, with the calls left of the strike and the puts right of it.
             Then say when they expire   --file <table> --expiry 30d
@@ -742,52 +744,76 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
-/// The quotes and their market, and notes on where the prices, the spot and the
-/// rates came from.
-fn read_chain(mut a: Args) -> CliResult<(ForwardCurve, Vec<chain::Quote>, String)> {
-    let given = a.number_if_given("spot")?;
-    let rate = a.number_if_given("rate")?;
-    let dividend = a.number_if_given("dividend")?;
-    let (quotes, mut note) = read_quotes(a)?;
-    let spot = spot_or_found(given, &quotes)?;
-    let mut read = Vec::new();
-    if given.is_none() {
-        read.push(format!("spot {}", fixed(spot, 2)));
-    }
-    let plain = Market::new(spot, rate.unwrap_or(0.0), dividend.unwrap_or(0.0), 0.0);
-    let curve = match Parity::fit(spot, &quotes) {
-        _ if rate.is_some() && dividend.is_some() => ForwardCurve::from(&plain),
-        Err(e) => {
-            let missing = match (rate, dividend) {
-                (None, None) => "Rate and dividend yield",
-                (None, _) => "Rate",
-                _ => "Dividend yield",
-            };
-            note += &format!("{missing} taken as 0: {e}\n");
-            ForwardCurve::from(&plain)
+/// Option prices from a file, and what they say about their market.
+struct Chain {
+    market: ForwardCurve,
+    quotes: Vec<chain::Quote>,
+    /// What each quote is good for.
+    verdicts: Vec<Verdict>,
+    /// The volatilities that the curves follow.
+    used: Vec<VolQuote>,
+    /// Where the prices, the spot and the rates came from.
+    note: String,
+}
+
+impl Chain {
+    fn read(mut a: Args) -> CliResult<Self> {
+        let given = a.number_if_given("spot")?;
+        let rate = a.number_if_given("rate")?;
+        let dividend = a.number_if_given("dividend")?;
+        let (quotes, mut note) = read_quotes(a)?;
+        let spot = spot_or_found(given, &quotes)?;
+        let mut read = Vec::new();
+        if given.is_none() {
+            read.push(format!("spot {}", fixed(spot, 2)));
         }
-        Ok(found) => {
-            let curve = found.curve(rate, dividend).map_err(say)?;
-            if rate.is_none() {
-                let error = found.error.map_or(String::new(), |error| {
-                    format!(" (give or take {})", percent(error, 2))
-                });
-                read.push(format!("rate {}{error}", percent(curve.rate(), 2)));
+        let plain = Market::new(spot, rate.unwrap_or(0.0), dividend.unwrap_or(0.0), 0.0);
+        let market = match Parity::fit(spot, &quotes) {
+            _ if rate.is_some() && dividend.is_some() => ForwardCurve::from(&plain),
+            Err(e) => {
+                let missing = match (rate, dividend) {
+                    (None, None) => "Rate and dividend yield",
+                    (None, _) => "Rate",
+                    _ => "Dividend yield",
+                };
+                note += &format!("{missing} taken as 0: {e}\n");
+                ForwardCurve::from(&plain)
             }
-            if dividend.is_none() {
-                let yield_ = curve.rate() - found.rate + found.dividend;
-                read.push(format!("dividend yield {}", percent(yield_, 2)));
+            Ok(found) => {
+                let curve = found.curve(rate, dividend).map_err(say)?;
+                if rate.is_none() {
+                    let error = found.error.map_or(String::new(), |error| {
+                        format!(" (give or take {})", percent(error, 2))
+                    });
+                    read.push(format!("rate {}{error}", percent(curve.rate(), 2)));
+                }
+                if dividend.is_none() {
+                    let yield_ = curve.rate() - found.rate + found.dividend;
+                    read.push(format!("dividend yield {}", percent(yield_, 2)));
+                }
+                curve
             }
-            curve
+        };
+        if !read.is_empty() {
+            note += &format!("Read from the calls and puts: {}\n", read.join(", "));
         }
-    };
-    if !read.is_empty() {
-        note += &format!("Read from the calls and puts: {}\n", read.join(", "));
+        if !note.is_empty() {
+            note.push('\n');
+        }
+        let verdicts = chain::screen(&market, &quotes);
+        let used = verdicts.iter().filter_map(Verdict::used).collect();
+        Ok(Chain {
+            market,
+            quotes,
+            verdicts,
+            used,
+            note,
+        })
     }
-    if !note.is_empty() {
-        note.push('\n');
+
+    fn surface(&self) -> CliResult<Surface> {
+        Surface::fit(&self.market, &self.used).map_err(say)
     }
-    Ok((curve, quotes, note))
 }
 
 /// A price as people write it, without the noise of adding two others.
@@ -800,10 +826,15 @@ fn kind_name(q: &chain::Quote) -> String {
 }
 
 fn cmd_surface(a: Args) -> CliResult<String> {
-    let (m, quotes, note) = read_chain(a)?;
-    let verdicts = chain::screen(&m, &quotes);
-    let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
-    let surface = Surface::fit(&m, &used).map_err(say)?;
+    let chain = Chain::read(a)?;
+    let surface = chain.surface()?;
+    let Chain {
+        market,
+        quotes,
+        verdicts,
+        used,
+        note,
+    } = chain;
 
     let mut out = note;
     let _ = writeln!(
@@ -879,7 +910,7 @@ fn cmd_surface(a: Args) -> CliResult<String> {
     }
 
     let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
-    let strikes = levels_around(m.spot(), &used);
+    let strikes = levels_around(market.spot(), &used);
     for k in strikes {
         let _ = write!(out, "{k:>17.2}");
     }
@@ -929,14 +960,15 @@ fn levels_around(spot: f64, quotes: &[VolQuote]) -> [f64; 5] {
 fn cmd_chances(mut a: Args) -> CliResult<String> {
     let given = a.values.contains_key("levels");
     let levels = given.then(|| a.numbers("levels")).transpose()?;
-    let (m, quotes, note) = read_chain(a)?;
-    let verdicts = chain::screen(&m, &quotes);
-    let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
-    let surface = Surface::fit(&m, &used).map_err(say)?;
+    let chain = Chain::read(a)?;
+    let surface = chain.surface()?;
+    let Chain {
+        market, used, note, ..
+    } = chain;
     let levels = levels.unwrap_or_else(|| {
         // The quoted strikes next to them, which people know.
         let away = |q: &VolQuote, level: f64| (q.strike - level).abs();
-        let mut strikes = levels_around(m.spot(), &used)
+        let mut strikes = levels_around(market.spot(), &used)
             .iter()
             .filter_map(|&l| used.iter().min_by(|a, b| away(a, l).total_cmp(&away(b, l))))
             .map(|q| q.strike)
@@ -976,11 +1008,82 @@ fn cmd_chances(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
+/// The volatility that the options of all strikes expect together.
+fn cmd_index(mut a: Args) -> CliResult<String> {
+    let days = a.number_or("days", 30.0)?;
+    if days <= 0.0 {
+        return Err(format!("--days is {days}, but it must be above zero"));
+    }
+    let chain = Chain::read(a)?;
+    let surface = chain.surface()?;
+    let judged = chain.quotes.iter().zip(&chain.verdicts);
+    let trusted: Vec<chain::Quote> = judged
+        .filter(|(_, verdict)| matches!(verdict, Verdict::Used(_) | Verdict::Spare(_)))
+        .map(|(quote, _)| *quote)
+        .collect();
+    let strips = vol_index::strips(&chain.market, &trusted).unwrap_or_default();
+
+    let mut out = chain.note;
+    let _ = writeln!(
+        out,
+        "{:>7}{:>9}{:>11}{:>11}{:>10}{:>10}",
+        "expiry", "strikes", "lowest", "highest", "formula", "curves"
+    );
+    for s in surface.slices() {
+        let curves = percent(surface.expected_vol(s.expiry).map_err(say)?, 2);
+        let _ = match strips.iter().find(|strip| strip.expiry == s.expiry) {
+            Some(strip) => writeln!(
+                out,
+                "{:>7.3}{:>9}{:>11.2}{:>11.2}{:>10}{curves:>10}",
+                s.expiry,
+                strip.strikes,
+                strip.lowest,
+                strip.highest,
+                percent(strip.vol, 2)
+            ),
+            None => writeln!(out, "{:>7.3}{:>41}{curves:>10}", s.expiry, "-"),
+        };
+    }
+    let time = days / 365.0;
+    let vols = [
+        vol_index::over(&strips, time).ok(),
+        Some(surface.expected_vol(time).map_err(say)?),
+    ];
+    let row = |name: &str, scale: f64| {
+        let [formula, curves] =
+            vols.map(|vol| vol.map_or("-".into(), |vol| percent(scale * vol, 2)));
+        format!("{name:<38}{formula:>10}{curves:>10}\n")
+    };
+    out.push('\n');
+    out += &row(&format!("Volatility for the next {}", in_days(time)), 1.0);
+    out += &row("Move on a typical day", 252_f64.sqrt().recip());
+    let slices = surface.slices();
+    let outside = match (slices.first(), slices.last()) {
+        (Some(first), _) if time < first.expiry - 1e-9 => Some("soon"),
+        (_, Some(last)) if time > last.expiry + 1e-9 => Some("late"),
+        _ => None,
+    };
+    if let Some(far) = outside {
+        let _ = writeln!(
+            out,
+            "No option here expires that {far}, so this is a guess."
+        );
+    }
+    out +=
+        "\nThe formula is the one behind India VIX. It adds up the strikes in the table alone.\n\
+            The curves fill in those between and beyond them.\n";
+    Ok(out)
+}
+
 fn cmd_smile(a: Args) -> CliResult<String> {
-    let (m, quotes, note) = read_chain(a)?;
-    let verdicts = chain::screen(&m, &quotes);
-    let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
-    let fit = heston::calibrate(&m, &used);
+    let Chain {
+        market,
+        quotes,
+        verdicts,
+        used,
+        note,
+    } = Chain::read(a)?;
+    let fit = heston::calibrate(&market, &used);
 
     let mut out = note;
     let _ = writeln!(
@@ -1007,7 +1110,7 @@ fn cmd_smile(a: Args) -> CliResult<String> {
         let model = fit
             .as_ref()
             .ok()
-            .and_then(|f| heston::smile_vol(&m.at(q.option.expiry), &f.params, &q.option).ok())
+            .and_then(|f| heston::smile_vol(&market.at(q.option.expiry), &f.params, &q.option).ok())
             .map_or("-".into(), |v| percent(v, 2));
         let _ = writeln!(out, "{vol:>10}{model:>10}{remark}");
     }
@@ -1295,6 +1398,7 @@ fn run(raw: &[String]) -> CliResult<String> {
         "surface" => cmd_surface,
         "smile" => cmd_smile,
         "chances" => cmd_chances,
+        "index" => cmd_index,
         other => return Err(format!("unknown command `{other}`; try `optpricer help`")),
     };
     handler(Args::parse(rest)?)

@@ -22,6 +22,7 @@ It also has:
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
 - **Volatility surface:** SVI curves fitted to quotes without allowing butterfly arbitrage, a check for calendar arbitrage, and Dupire local volatility. Quotes that are old or wrong are found and left out.
 - **Chances of the final price:** how likely the quotes make each share price at expiry.
+- **Volatility index:** the one number that options of all strikes expect together, by the formula of India VIX and from the fitted curves.
 - **Option tables:** reads the tables that an exchange shows, with calls left and puts right of the strike, or a plain list of prices. Several expiries can be read together.
 - **Interest and dividends from quotes:** the rates, the forward price of each expiry and even the share price that calls and puts agree on. Prices that are out of line with the rest are pointed out.
 - **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
@@ -63,6 +64,7 @@ optpricer price --style american --cash-dividends 0.45:2,0.95:2 --spot 100 --str
 optpricer hedge --rebalances 63 --cost 0.1% --spot 100 --strike 100 --vol 20% --expiry 0.25
 optpricer smile --file data/sample_chain.csv
 optpricer chances --file data/sample_chain.csv --levels 90,110
+optpricer index --file data/sample_chain.csv --days 91
 ```
 
 `optpricer help` lists everything.
@@ -191,7 +193,7 @@ expiry  pairs     forward     rate  dividend    error
 all                          4.00%     1.00%    0.01%
 ```
 
-This works for European options. `smile`, `surface` and `chances` do it on their own for whichever of the two you leave out. Even the spot can be read this way.
+This works for European options. `smile`, `surface`, `chances` and `index` do it on their own for whichever of the two you leave out. Even the spot can be read this way.
 
 ## Option tables from an exchange
 
@@ -245,6 +247,26 @@ This is what the prices of options imply. It is not a forecast.
 
 So these prices give the index a chance of 8 in 10 to end between about 22,900 and 25,200 in 30 days, and between 22,500 and 25,650 in 58. That takes into account that low strikes have a higher volatility. Without it, the chances would be off by up to 5 points for 30 days and 7 for 58. It is not a forecast, though: people pay extra for protection, so a fall looks more likely than it tends to be. The guide explains [how it works and what such a chance means](docs/methods.md#chances-of-the-final-price).
 
+One more number sums up all strikes: the volatility that they expect together for the next 30 days. India VIX is worked out this way.
+
+```console
+$ optpricer index --file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d
+Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.
+Read from the calls and puts: spot 24011.17, rate 6.35% (give or take 0.83%), dividend yield 0.99%
+
+ expiry  strikes     lowest    highest   formula    curves
+  0.082       39   22000.00   26000.00    13.33%    13.44%
+  0.159       26   21600.00   26800.00    13.38%    13.62%
+
+Volatility for the next 30 days           13.33%    13.44%
+Move on a typical day                      0.84%     0.85%
+
+The formula is the one behind India VIX. It adds up the strikes in the table alone.
+The curves fill in those between and beyond them.
+```
+
+The formula of the exchanges adds up the strikes in the table and knows nothing of those beyond, so it tends to come out too low. The curves fill them in. These tables were made with 13.44% and 13.61%, and the curves come within 0.02 points of both. The guide has [the formula, the errors of both ways and what the number means](docs/methods.md#a-volatility-index).
+
 One file can hold several tables too. Put a line such as `Expiry 30d` above each, and leave out `--expiry`.
 
 [The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Under "Your quotes", paste a table or open its file, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that, so several such files can be opened at once. "Add another expiry" puts one more table beside those you have. The page takes everything else from the prices, and the tables stay on your device.
@@ -263,7 +285,7 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 
 - **Against published numbers:** Hull's textbook example, the American puts in Longstaff and Schwartz (2001), Haug's barrier table, and the Heston test case of Fang and Oosterlee (2008).
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
-- **Against theory:** the chances read from the quotes of a known model are the model's own, simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
+- **Against theory:** the chances and the expected volatility read from the quotes of a known model are the model's own, simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 - **Against QuantLib:** 1,050 random contracts priced by [QuantLib](https://www.quantlib.org), an independent and widely used library. [`generate.py`](tests/quantlib/generate.py) makes them, and can make more.
 - **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, opens files, pastes tables, and reloads it. Without Chrome, that part is skipped.
 
@@ -303,19 +325,24 @@ This is a learning and research project, not investment advice.
 - Andersen and Lake (2019), *Robust high-precision option pricing by Fourier transforms: contour deformations and double-exponential quadrature*
 - Breeden and Litzenberger (1978), *Prices of state-contingent claims implicit in option prices*
 - Brennan and Schwartz (1977), *The valuation of American put options*
+- Carr and Wu (2009), *Variance risk premiums*
+- Cboe, [*Volatility index methodology*](https://cdn.cboe.com/resources/indices/Cboe_Volatility_Index_Mathematics_Methodology.pdf)
 - Cox, Ross and Rubinstein (1979), *Option pricing: a simplified approach*
-- Fang and Oosterlee (2008), *A novel pricing method for European options based on Fourier-cosine series expansions*
+- Demeterfi, Derman, Kamal and Zou (1999), *More than you ever wanted to know about volatility swaps*
 - Derman and Kamal (1999), *When you cannot hedge continuously: the corrections to Black-Scholes*
 - De Vincent-Humphreys and Noss (2012), *Estimating probability distributions of future asset prices: empirical transformations from option-implied risk-neutral to real-world density functions*
 - Dupire (1994), *Pricing with a smile*
+- Fang and Oosterlee (2008), *A novel pricing method for European options based on Fourier-cosine series expansions*
 - Gatheral and Jacquier (2014), *Arbitrage-free SVI volatility surfaces*
 - Heston (1993), *A closed-form solution for options with stochastic volatility*
+- Jiang and Tian (2007), *Extracting model-free volatility from option prices: an examination of the VIX index*
 - Kim (1990), *The analytic valuation of American options*
 - Lee (2004), *The moment formula for implied volatility at extreme strikes*
 - Leisen and Reimer (1996), *Binomial models for option valuation: examining and improving convergence*
 - Lewis (2001), *A simple option formula for general jump-diffusion and other exponential Lévy processes*
 - Longstaff and Schwartz (2001), *Valuing American options by simulation: a simple least-squares approach*
 - McDonald and Schroder (1998), *A parity result for American options*
+- National Stock Exchange of India, [*India VIX*](https://www.nseindia.com/static/products-services/indices-indiavix-index)
 - Reiner and Rubinstein (1991), *Breaking down the barriers*
 - Rockafellar and Uryasev (2000), *Optimization of conditional value-at-risk*
 - Sen (1968), *Estimates of the regression coefficient based on Kendall's tau*

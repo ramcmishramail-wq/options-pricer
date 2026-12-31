@@ -18,14 +18,6 @@ fn close(got: f64, want: f64, tolerance: f64, what: &str) {
     );
 }
 
-fn slice(expiry: f64, svi: Svi) -> Slice {
-    Slice {
-        expiry,
-        svi,
-        rmse: 0.0,
-    }
-}
-
 /// Two expiries with the slope that shares usually have.
 fn sloped() -> Surface {
     let near = Svi {
@@ -42,7 +34,11 @@ fn sloped() -> Surface {
         m: 0.05,
         s: 0.2,
     };
-    Surface::from_slices(&MARKET, vec![slice(0.25, near), slice(1.0, far)]).unwrap()
+    Surface::from_slices(
+        &MARKET,
+        vec![Slice::known(0.25, near), Slice::known(1.0, far)],
+    )
+    .unwrap()
 }
 
 #[test]
@@ -55,7 +51,7 @@ fn one_volatility_gives_the_lognormal_law() {
         m: 0.0,
         s: 0.1,
     };
-    let surface = Surface::from_slices(&MARKET, vec![slice(expiry, flat)]).unwrap();
+    let surface = Surface::from_slices(&MARKET, vec![Slice::known(expiry, flat)]).unwrap();
     let forward = MARKET.forward(expiry);
     // The textbook says so: one standard deviation holds 34.134% on each side.
     let median = forward * (-0.5 * vol * vol * expiry).exp();

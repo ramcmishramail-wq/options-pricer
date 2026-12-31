@@ -17,7 +17,10 @@ use crate::math::{norm_cdf, norm_pdf, quantile};
 use crate::monte_carlo::{run, McConfig, McResult};
 use crate::optimize::least_squares;
 use crate::rng::Rng;
-use crate::types::{finite, invalid, non_negative, positive, ForwardCurve, Result, Vanilla};
+use crate::types::{
+    finite, invalid, non_negative, positive, ForwardCurve, Market, OptionKind, PricingError,
+    Result, Vanilla,
+};
 
 /// Raw SVI parameters of one expiry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -223,6 +226,71 @@ pub struct Slice {
     /// Typical (root-mean-square) distance between the curve and the quotes, in
     /// volatility. Quotes count by how exact they are.
     pub rmse: f64,
+    /// Log-moneyness of the lowest and the highest strike that the curve follows.
+    /// Beyond them it is a guess.
+    pub reach: (f64, f64),
+}
+
+impl Slice {
+    /// A curve that is known instead of fitted, so it holds for every strike.
+    pub fn known(expiry: f64, svi: Svi) -> Self {
+        Slice {
+            expiry,
+            svi,
+            rmse: 0.0,
+            reach: (f64::NEG_INFINITY, f64::INFINITY),
+        }
+    }
+
+    /// Total variance that goes on in a straight line beyond the last strikes, and
+    /// level where the curve is falling there.
+    ///
+    /// Far out, a curve can turn up steeply although no quote says so. That makes no
+    /// difference to the options near its strikes, but it does to a sum over all.
+    fn straight(&self, k: f64) -> f64 {
+        let last = k.clamp(self.reach.0, self.reach.1);
+        let (w, slope, _) = self.svi.total_variance(last);
+        w + (slope * (k - last)).max(0.0)
+    }
+
+    /// Total variance until the expiry that options of all strikes expect together:
+    /// `2/K²` of the option out of the money at every strike `K`, with everything
+    /// measured in forward prices.
+    fn expected_variance(&self) -> Result<f64> {
+        let step = 0.05 * self.straight(0.0).sqrt();
+        let mut total = 0.0;
+        for kind in [OptionKind::Put, OptionKind::Call] {
+            let part = |i: usize| -> Result<f64> {
+                let k = kind.sign() * step * i as f64;
+                let vol = (self.straight(k) / self.expiry).sqrt();
+                let (strike, expiry) = (k.exp(), self.expiry);
+                let option = Vanilla {
+                    kind,
+                    strike,
+                    expiry,
+                };
+                let price = black_scholes::price(&Market::new(1.0, 0.0, 0.0, vol), &option)?;
+                Ok(2.0 * price / strike)
+            };
+            let (mut sum, mut i) = (0.0, 0);
+            loop {
+                let more = step / 3.0 * (part(i)? + 4.0 * part(i + 1)? + part(i + 2)?);
+                sum += more;
+                i += 2;
+                if more < 1e-12 * sum {
+                    break;
+                }
+                if i == 20_000 {
+                    // Options at far strikes get cheaper too slowly to add them up.
+                    return Err(PricingError::NoConvergence {
+                        method: "the sum over all strikes",
+                    });
+                }
+            }
+            total += sum;
+        }
+        Ok(total)
+    }
 }
 
 /// A static arbitrage in a surface.
@@ -319,7 +387,16 @@ impl Surface {
                 continue;
             }
             let Fitted { svi, rmse, .. } = Svi::fit_strictly(&targets, expiry)?;
-            slices.push(Slice { expiry, svi, rmse });
+            let moneyness = targets.iter().map(|t| t.k);
+            slices.push(Slice {
+                expiry,
+                svi,
+                rmse,
+                reach: (
+                    moneyness.clone().fold(f64::INFINITY, f64::min),
+                    moneyness.fold(f64::NEG_INFINITY, f64::max),
+                ),
+            });
         }
         if slices.is_empty() {
             let name = "number of strikes for one expiry";
@@ -342,6 +419,9 @@ impl Surface {
             positive("s", s.svi.s)?;
             let lowest = s.svi.a + s.svi.b * s.svi.s * (1.0 - s.svi.rho * s.svi.rho).sqrt();
             positive("smallest total variance", lowest)?;
+            if s.reach.0.is_nan() || s.reach.0 > s.reach.1 {
+                return Err(invalid("reach", s.reach.0, "no higher than its end"));
+            }
         }
         slices.sort_by(|a, b| a.expiry.total_cmp(&b.expiry));
         Ok(Surface { curve, slices })
@@ -351,37 +431,38 @@ impl Surface {
         &self.slices
     }
 
+    /// The curves on either side of a time: how much of the total variance of each
+    /// makes up the one at that time, and how fast that share changes.
+    ///
     /// Before the first expiry and after the last one volatility is constant in
     /// time, so total variance is proportional to it.
-    fn point(&self, k: f64, t: f64) -> Point {
-        let scaled = |s: &Slice| {
-            let (w, w_k, w_kk) = s.svi.total_variance(k);
-            let r = t / s.expiry;
-            Point {
-                w: r * w,
-                w_k: r * w_k,
-                w_kk: r * w_kk,
-                w_t: w / s.expiry,
-            }
-        };
+    fn around(&self, t: f64) -> [(&Slice, f64, f64); 2] {
         let after = self.slices.partition_point(|s| s.expiry < t);
-        if after == 0 {
-            return scaled(&self.slices[0]);
-        }
-        if after == self.slices.len() {
-            return scaled(&self.slices[after - 1]);
-        }
-        let (near, far) = (&self.slices[after - 1], &self.slices[after]);
+        let near = &self.slices[after.saturating_sub(1)];
+        let far = &self.slices[after.min(self.slices.len() - 1)];
         let gap = far.expiry - near.expiry;
-        let r = (t - near.expiry) / gap;
-        let (a, b) = (near.svi.total_variance(k), far.svi.total_variance(k));
-        let mix = |x: f64, y: f64| (1.0 - r) * x + r * y;
-        Point {
-            w: mix(a.0, b.0),
-            w_k: mix(a.1, b.1),
-            w_kk: mix(a.2, b.2),
-            w_t: (b.0 - a.0) / gap,
+        if gap == 0.0 {
+            return [(near, t / near.expiry, 1.0 / near.expiry), (far, 0.0, 0.0)];
         }
+        let share = (t - near.expiry) / gap;
+        [(near, 1.0 - share, -1.0 / gap), (far, share, 1.0 / gap)]
+    }
+
+    fn point(&self, k: f64, t: f64) -> Point {
+        let mut point = Point {
+            w: 0.0,
+            w_k: 0.0,
+            w_kk: 0.0,
+            w_t: 0.0,
+        };
+        for (slice, share, pace) in self.around(t) {
+            let (w, w_k, w_kk) = slice.svi.total_variance(k);
+            point.w += share * w;
+            point.w_k += share * w_k;
+            point.w_kk += share * w_kk;
+            point.w_t += pace * w;
+        }
+        point
     }
 
     /// The forward price at any expiry.
@@ -409,6 +490,25 @@ impl Surface {
     pub fn price(&self, o: &Vanilla) -> Result<f64> {
         let vol = self.vol(o.strike, o.expiry)?;
         black_scholes::price(&self.curve.at(o.expiry).with_vol(vol), o)
+    }
+
+    /// The volatility that options of all strikes expect together until some time from
+    /// now, by whatever path the share gets there. India VIX and the VIX estimate it
+    /// from the quoted strikes alone; see [`vol_index`](crate::vol_index).
+    ///
+    /// The curves fill the gaps between the strikes. Beyond the last ones, total
+    /// variance goes on in a straight line. Between two expiries, the expected
+    /// variance adds up at a steady pace. Before the first one and after the last one,
+    /// the expected volatility stays the same.
+    pub fn expected_vol(&self, time: f64) -> Result<f64> {
+        positive("time", time)?;
+        let mut total = 0.0;
+        for (slice, share, _) in self.around(time) {
+            if share > 0.0 {
+                total += share * slice.expected_variance()?;
+            }
+        }
+        Ok((total / time).sqrt())
     }
 
     /// The chance that the share ends below a level, as the prices of options
