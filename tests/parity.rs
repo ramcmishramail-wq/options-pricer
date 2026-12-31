@@ -158,6 +158,27 @@ fn the_spot_can_be_read_from_the_quotes_too() {
     assert!(parity::spot(&one[..2]).is_err());
 }
 
+/// Dividends come in lumps, so no straight line leads back from the forward prices
+/// to the spot. Half a percent paid just before the last date must not carry it away.
+#[test]
+fn lumps_of_dividends_move_the_spot_little() {
+    let mut quotes = Vec::new();
+    for (days, paid) in [(6.0, 0.0), (25.0, 0.001), (53.0, 0.001), (81.0, 0.006)] {
+        let expiry = days / 365.0;
+        let strikes = STRIKES.map(|k| 240.0 * k);
+        let dividend = -f64::ln(1.0 - paid) / expiry;
+        quotes.extend(chain(24_000.0, 0.065, dividend, expiry, &strikes));
+    }
+    for q in &mut quotes {
+        q.price = (20.0 * q.price).round() / 20.0;
+    }
+    let found = parity::spot(&quotes).unwrap();
+    assert!((found - 24_000.0).abs() < 15.0, "{found}");
+    // On its own, the last date would say 144 points less.
+    let last = parity::spot(&quotes[54..]).unwrap();
+    assert!((found - last - 144.0).abs() < 15.0, "{last}");
+}
+
 #[test]
 fn two_pairs_are_enough_but_say_nothing_about_the_error() {
     let mut quotes = chain(50.0, 0.07, 0.0, 1.0, &[45.0, 55.0]);

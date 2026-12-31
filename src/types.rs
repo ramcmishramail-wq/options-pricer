@@ -79,6 +79,105 @@ impl Market {
     }
 }
 
+/// The forward price of a share for options of several expiries.
+///
+/// One dividend yield rarely suits all of them, because companies pay dividends
+/// on a few days of the year. So every expiry can have a forward price of its own
+/// here. Between two of them it grows at a steady pace, and beyond the last one
+/// interest and dividends go on as they were on average.
+///
+/// Whatever takes a `ForwardCurve` takes a [`Market`] too, which has the same two
+/// rates for every expiry.
+///
+/// ```
+/// use options_pricer::ForwardCurve;
+/// let curve = ForwardCurve::new(100.0, 0.06, &[(0.5, 102.0), (1.0, 105.0)])?;
+/// assert!((curve.at(1.0).forward(1.0) - 105.0).abs() < 1e-9);
+/// // The dividends come in the first half of the year.
+/// assert!(curve.at(0.5).dividend > curve.at(1.0).dividend);
+/// # Ok::<(), options_pricer::PricingError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForwardCurve {
+    spot: f64,
+    rate: f64,
+    /// Expiries, soonest first, and the dividend yield until then. Never empty.
+    dividends: Vec<(f64, f64)>,
+}
+
+impl ForwardCurve {
+    /// Takes pairs of an expiry and its forward price, and one interest rate.
+    pub fn new(spot: f64, rate: f64, forwards: &[(f64, f64)]) -> Result<Self> {
+        positive("spot", spot)?;
+        if forwards.is_empty() {
+            return Err(invalid("number of forward prices", 0.0, "at least 1"));
+        }
+        let mut dividends = Vec::new();
+        for &(expiry, price) in forwards {
+            positive("expiry", expiry)?;
+            positive("forward price", price)?;
+            dividends.push((expiry, rate - (price / spot).ln() / expiry));
+        }
+        dividends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(pair) = dividends.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            return Err(invalid("expiry", pair[0].0, "given only once"));
+        }
+        let curve = ForwardCurve {
+            spot,
+            rate,
+            dividends,
+        };
+        curve.validate()?;
+        Ok(curve)
+    }
+
+    /// The market for options of one expiry: constant rates that give its forward
+    /// price. The volatility is left at zero.
+    pub fn at(&self, expiry: f64) -> Market {
+        let known = &self.dividends;
+        let after = known.partition_point(|d| d.0 < expiry);
+        let dividend = match after {
+            0 => known[0].1,
+            n if n == known.len() => known[n - 1].1,
+            n => {
+                let ((near, first), (far, second)) = (known[n - 1], known[n]);
+                let share = (expiry - near) / (far - near);
+                ((1.0 - share) * near * first + share * far * second) / expiry
+            }
+        };
+        Market::new(self.spot, self.rate, dividend, 0.0)
+    }
+
+    pub fn spot(&self) -> f64 {
+        self.spot
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let markets = self.dividends.iter().map(|&(expiry, _)| self.at(expiry));
+        markets.into_iter().try_for_each(|m| m.validate())
+    }
+}
+
+impl From<&Market> for ForwardCurve {
+    fn from(m: &Market) -> Self {
+        ForwardCurve {
+            spot: m.spot,
+            rate: m.rate,
+            dividends: vec![(1.0, m.dividend)],
+        }
+    }
+}
+
+impl From<&ForwardCurve> for ForwardCurve {
+    fn from(curve: &ForwardCurve) -> Self {
+        curve.clone()
+    }
+}
+
 /// A plain call or put. `expiry` is in years.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vanilla {

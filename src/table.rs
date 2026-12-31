@@ -2,7 +2,7 @@
 //! table that an exchange shows, with calls and puts on either side of the strike.
 
 use crate::chain::Quote;
-use crate::csv::{Column, Result, Row, Sheet};
+use crate::csv::{rows, Column, Result, Row, Sheet};
 use crate::types::OptionKind::{Call, Put};
 use crate::types::{OptionKind, Vanilla};
 
@@ -49,7 +49,9 @@ pub struct Table {
 /// with `#`, and lines without a strike in an exchange's table, such as a total.
 ///
 /// Exchanges show one expiry at a time and do not repeat it in the table. Then
-/// `expiry`, in years, has to say it; see [`has_expiries`].
+/// `expiry`, in years, has to say it; see [`has_expiries`]. Or a line such as
+/// `Expiry 30d` above the table does. That way a text can hold several tables, one
+/// for each expiry.
 ///
 /// ```
 /// use options_pricer::table::{self, Source};
@@ -69,56 +71,61 @@ pub struct Table {
 /// # Ok::<(), table::ParseError>(())
 /// ```
 pub fn read(text: &str, expiry: Option<f64>) -> Result<Table> {
-    let (sheet, layout) = open(text)?;
-    let refuse = |message: String| sheet.header.fail(message);
-    match (layout.expiry, expiry) {
-        (None, None) => return refuse("the table does not say when its options expire".into()),
-        (Some(Column { name, .. }), Some(_)) => {
-            return refuse(format!("`{name}` already says when each option expires"));
-        }
-        (None, Some(years)) if !(years > 0.0 && years.is_finite()) => {
-            return refuse(format!("an expiry in {years} years is not in the future"));
-        }
-        _ => {}
-    }
+    read_all(&[(text, expiry)]).map_err(|(_, error)| error)
+}
 
-    let mut offers: Vec<Offer> = Vec::new();
-    for row in &sheet.rows {
-        if layout.kind.is_none() && !has_digit(row.text(layout.strike)) {
-            continue;
-        }
-        row.fits(&sheet.header)?;
-        let kinds = match layout.kind {
-            Some(column) => vec![row.kind(column)?],
-            None => vec![Call, Put],
-        };
-        let strike = row.positive(layout.strike)?;
-        let expiry = match layout.expiry {
-            Some(column) => row.expiry(column)?,
-            None => expiry.expect("checked above"),
-        };
-        for kind in kinds {
-            let option = Vanilla {
-                kind,
-                strike,
-                expiry,
-            };
-            if layout.expiry.is_none() && offers.iter().any(|offer| offer.option == option) {
-                return row.fail(format!(
-                    "the strike {strike} comes up again, so the table seems to have several \
-                     expiries"
-                ));
+/// Reads several texts as one, such as the tables of an exchange for several
+/// expiries. Each comes with its `expiry`, as in [`read`]. An error names the text
+/// by its place in the list.
+///
+/// ```
+/// use options_pricer::{parity, table};
+///
+/// let near = "\
+/// CALLS,STRIKE,PUTS
+/// 20.58,80,0.03
+/// 4.35,100,3.60
+/// 0.18,120,19.23
+/// ";
+/// let far = "\
+/// CALLS,STRIKE,PUTS
+/// 21.32,80,0.24
+/// 6.34,100,4.86
+/// 0.89,120,19.01
+/// ";
+/// // One expiry cannot tell dividends from a lower share price. Two can. It is 100.
+/// let one = table::read(near, Some(0.25)).unwrap();
+/// let both = table::read_all(&[(near, Some(0.25)), (far, Some(0.5))]).unwrap();
+/// let [one, both] = [one, both].map(|table| parity::spot(&table.quotes).unwrap());
+/// assert!((one - 99.75).abs() < 0.02);
+/// assert!((both - 100.0).abs() < 0.02);
+/// ```
+pub fn read_all(texts: &[(&str, Option<f64>)]) -> std::result::Result<Table, (usize, ParseError)> {
+    let mut found: Vec<Found> = Vec::new();
+    for (place, &(text, expiry)) in texts.iter().enumerate() {
+        for (i, part) in parts(text).iter().enumerate() {
+            // Only the table on top can lack a line that says its expiry.
+            let table = part.read(expiry.filter(|_| i == 0));
+            let table = table.map_err(|error| (place, error))?;
+            if table.expiry.is_some() && found.iter().any(|other| other.expiry == table.expiry) {
+                let message = "another table has the options for this expiry already".into();
+                let line = part.line;
+                return Err((place, ParseError { line, message }));
             }
-            offers.push(layout.offer(row, option)?);
+            found.push(table);
         }
     }
 
+    let trades = found.iter().any(|table| table.single == Source::LastTrade);
+    let offers: Vec<Offer> = found.into_iter().flat_map(|table| table.offers).collect();
     let count = |has: fn(&Offer) -> bool| offers.iter().filter(|offer| has(offer)).count();
     let halfway = count(|offer| offer.halfway.is_some());
     let source = if halfway > 0 && 2 * halfway >= count(|offer| offer.single.is_some()) {
         Source::BidAsk
+    } else if trades {
+        Source::LastTrade
     } else {
-        layout.single
+        Source::Price
     };
     let quotes: Vec<Quote> = offers
         .iter()
@@ -136,26 +143,130 @@ pub fn read(text: &str, expiry: Option<f64>) -> Result<Table> {
 
 /// Whether the text says when each option expires. If not, [`read`] has to be told.
 pub fn has_expiries(text: &str) -> Result<bool> {
-    Ok(open(text)?.1.expiry.is_some())
+    let mut all = true;
+    for part in parts(text) {
+        let (_, layout) = part.open()?;
+        all &= part.expiry.is_some() || layout.expiry.is_some();
+    }
+    Ok(all)
 }
 
-/// Finds the header and what its columns mean.
-fn open(text: &str) -> Result<(Sheet<'_>, Layout<'_>)> {
-    let copied = || Sheet::below_names(text).filter(in_step);
-    let Some(sheet) = Sheet::read(text, is_header).or_else(copied) else {
-        let message = if text.trim().is_empty() {
-            "the file is empty"
-        } else {
-            "there is no header with type, strike, expiry and price, or with the prices of calls \
-             and puts on either side of the strike"
-        };
-        return Err(ParseError {
-            line: 1,
-            message: message.into(),
-        });
+/// A table within a text.
+struct Part<'a> {
+    line: usize,
+    /// The time in the line above the table, if there is one.
+    expiry: Option<f64>,
+    rows: Vec<Row<'a>>,
+}
+
+/// Cuts a text at lines such as `Expiry 30d`.
+fn parts(text: &str) -> Vec<Part<'_>> {
+    let part = |line, expiry| Part {
+        line,
+        expiry,
+        rows: Vec::new(),
     };
-    let layout = Layout::of(&sheet.header)?;
-    Ok((sheet, layout))
+    let (mut parts, mut last) = (Vec::new(), part(1, None));
+    for row in rows(text) {
+        match row.heading() {
+            None => last.rows.push(row),
+            Some(expiry) => {
+                let above = std::mem::replace(&mut last, part(row.line, Some(expiry)));
+                if above.expiry.is_some() || !above.rows.is_empty() {
+                    parts.push(above);
+                }
+            }
+        }
+    }
+    parts.push(last);
+    parts
+}
+
+/// The options of one table.
+struct Found {
+    /// If the table does not say it for each option.
+    expiry: Option<f64>,
+    offers: Vec<Offer>,
+    /// What the single prices are.
+    single: Source,
+}
+
+impl<'a> Part<'a> {
+    /// Finds the header and what its columns mean.
+    fn open(&self) -> Result<(Sheet<'a>, Layout<'a>)> {
+        let copied = || Sheet::below_names(&self.rows).filter(in_step);
+        let Some(sheet) = Sheet::read(&self.rows, is_header).or_else(copied) else {
+            let message = match (self.rows.is_empty(), self.expiry) {
+                (true, None) => "the file is empty",
+                (true, Some(_)) => "there is no table below this line",
+                _ => {
+                    "there is no header with type, strike, expiry and price, or with the prices \
+                     of calls and puts on either side of the strike"
+                }
+            };
+            return Err(ParseError {
+                line: self.line,
+                message: message.into(),
+            });
+        };
+        let layout = Layout::of(&sheet.header)?;
+        Ok((sheet, layout))
+    }
+
+    fn read(&self, given: Option<f64>) -> Result<Found> {
+        let (sheet, layout) = self.open()?;
+        let refuse = |message: String| sheet.header.fail(message);
+        let expiry = self.expiry.or(given);
+        match (layout.expiry, expiry) {
+            (None, None) => return refuse("the table does not say when its options expire".into()),
+            (Some(Column { name, .. }), Some(_)) => {
+                return refuse(format!("`{name}` already says when each option expires"));
+            }
+            (None, Some(_)) if self.expiry.is_some() && given.is_some() => {
+                return refuse("the line above already says when these options expire".into());
+            }
+            (None, Some(years)) if !(years > 0.0 && years.is_finite()) => {
+                return refuse(format!("an expiry in {years} years is not in the future"));
+            }
+            _ => {}
+        }
+
+        let mut offers: Vec<Offer> = Vec::new();
+        for row in &sheet.rows {
+            if layout.kind.is_none() && !has_digit(row.text(layout.strike)) {
+                continue;
+            }
+            row.fits(&sheet.header)?;
+            let kinds = match layout.kind {
+                Some(column) => vec![row.kind(column)?],
+                None => vec![Call, Put],
+            };
+            let strike = row.positive(layout.strike)?;
+            let expiry = match layout.expiry {
+                Some(column) => row.expiry(column)?,
+                None => expiry.expect("checked above"),
+            };
+            for kind in kinds {
+                let option = Vanilla {
+                    kind,
+                    strike,
+                    expiry,
+                };
+                if layout.expiry.is_none() && offers.iter().any(|offer| offer.option == option) {
+                    return row.fail(format!(
+                        "the strike {strike} comes up again, so there seem to be several \
+                         expiries. Put a line such as `Expiry 30d` above the table of each"
+                    ));
+                }
+                offers.push(layout.offer(row, option)?);
+            }
+        }
+        Ok(Found {
+            expiry,
+            offers,
+            single: layout.single,
+        })
+    }
 }
 
 fn is_header(row: &Row) -> bool {

@@ -18,7 +18,9 @@
 
 use crate::chain::{tick, Quote};
 use crate::math::quantile;
-use crate::types::{invalid, non_negative, positive, OptionKind, Result, Vanilla};
+use crate::types::{
+    invalid, non_negative, positive, ForwardCurve, Market, OptionKind, Result, Vanilla,
+};
 
 /// What a chain of quotes says about interest and dividends.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +36,7 @@ pub struct Parity {
     pub error: Option<f64>,
     /// Soonest first.
     pub expiries: Vec<Forward>,
+    spot: f64,
 }
 
 /// What the quotes of one expiry say.
@@ -129,7 +132,25 @@ impl Parity {
             dividend: sum(&|e| e.weight() * e.dividend) / total,
             error: (sum(&spare) > 0.0).then_some((variance / total).sqrt()),
             expiries,
+            spot,
         })
+    }
+
+    /// The market behind the quotes: the forward price of each expiry as found, and
+    /// one interest rate for all of them.
+    ///
+    /// Quotes fix the difference between interest and dividends. So if one of the
+    /// two is known already, the other follows. If both are known, they set the
+    /// forward prices, and the quotes no longer count.
+    pub fn curve(&self, rate: Option<f64>, dividend: Option<f64>) -> Result<ForwardCurve> {
+        if let (Some(rate), Some(dividend)) = (rate, dividend) {
+            let curve = ForwardCurve::from(&Market::new(self.spot, rate, dividend, 0.0));
+            return curve.validate().map(|()| curve);
+        }
+        let difference = self.rate - self.dividend;
+        let rate = rate.unwrap_or(dividend.map_or(self.rate, |q| q + difference));
+        let forwards: Vec<(f64, f64)> = self.expiries.iter().map(|e| (e.expiry, e.price)).collect();
+        ForwardCurve::new(self.spot, rate, &forwards)
     }
 }
 
@@ -153,7 +174,7 @@ impl Parity {
 /// let one = parity::spot(&quotes[..4])?;
 /// assert!((one - 100.0 * f64::exp(-0.01 * 0.5)).abs() < 1e-9);
 /// let both = parity::spot(&quotes)?;
-/// assert!((both - 100.0).abs() < 0.01);
+/// assert!((both - 100.0).abs() < 0.05);
 /// # Ok::<(), options_pricer::PricingError>(())
 /// ```
 pub fn spot(quotes: &[Quote]) -> Result<f64> {
@@ -166,22 +187,35 @@ pub fn spot(quotes: &[Quote]) -> Result<f64> {
     };
     let found = Parity::fit(about, quotes)?;
 
-    // The logarithm of the value today falls with the time to expiry, and the
-    // slope is the dividend yield. How far it can be trusted follows from the
-    // error of the rate. Without any other sign, a yield is seldom beyond 3%.
+    let sum = |value: &dyn Fn(&Forward) -> f64| found.expiries.iter().map(value).sum::<f64>();
+    let middle = sum(&|e| e.weight() * e.expiry) / sum(&Forward::weight);
+
+    // Each expiry gives the logarithm of the value today, and how far to trust it.
     let points = found.expiries.iter().map(|e| {
-        let value = e.price.ln() - e.rate * e.expiry;
-        let error = e.error.map_or(1e-3, |error| (error * e.expiry).max(1e-6));
-        (e.expiry, value, error.powi(-2))
+        // Interest rates change with the time to expiry, but seldom by more than 1%
+        // from one year to the next. Where the quotes leave the rate open by more
+        // than that, the one that suits all expiries counts.
+        let drift = (0.01 * (e.expiry - middle)).powi(2);
+        let open = e.error.map_or(f64::INFINITY, |error| error.powi(2));
+        let own = drift / (drift + open).max(f64::MIN_POSITIVE);
+        let rate = found.rate + own * (e.rate - found.rate);
+        // However exact the prices are, dividends come in lumps, and the share
+        // moves while someone saves one table after the other.
+        let error = e.price_error().map_or(1e-3, |error| error / e.price);
+        let yearly = 0.002_f64.powi(2) + drift * (1.0 - own);
+        let variance = error.powi(2) + 0.0002_f64.powi(2) + yearly * e.expiry.powi(2);
+        (e.expiry, e.price.ln() - rate * e.expiry, 1.0 / variance)
     });
     let points: Vec<(f64, f64, f64)> = points.collect();
-    let total: f64 = points.iter().map(|p| p.2).sum();
-    let mean = |value: &dyn Fn(&(f64, f64, f64)) -> f64| {
-        points.iter().map(|p| p.2 * value(p)).sum::<f64>() / total
+    let sum = |value: &dyn Fn(&(f64, f64, f64)) -> f64| -> f64 {
+        points.iter().map(|p| p.2 * value(p)).sum()
     };
-    let (time, value) = (mean(&|p| p.0), mean(&|p| p.1));
-    let spread = mean(&|p| (p.0 - time).powi(2)) + 0.03_f64.powi(-2) / total;
-    let dividend = -mean(&|p| (p.0 - time) * (p.1 - value)) / spread;
+    let total = sum(&|_| 1.0);
+    let (time, value) = (sum(&|p| p.0) / total, sum(&|p| p.1) / total);
+    // The value falls with the time to expiry, and the slope is the dividend yield.
+    // Without any other sign, that is seldom beyond 3%.
+    let spread = sum(&|p| (p.0 - time).powi(2)) + 0.03_f64.powi(-2);
+    let dividend = -sum(&|p| (p.0 - time) * (p.1 - value)) / spread;
     Ok((value + dividend * time).exp())
 }
 
@@ -250,6 +284,16 @@ impl Forward {
         let mean = sum(&|p| p.strike) / sum(&|_| 1.0);
         let spread = sum(&|p| (p.strike - mean).powi(2));
         spread * (self.expiry * (-self.rate * self.expiry).exp()).powi(2)
+    }
+
+    /// Standard error of the price: that of the discount factor, for strikes this
+    /// far away.
+    fn price_error(&self) -> Option<f64> {
+        let sum = |value: &dyn Fn(&Pair) -> f64| -> f64 {
+            self.kept().map(|p| p.weight * value(p)).sum()
+        };
+        let away = sum(&|p| (p.strike - self.price).powi(2)) / sum(&|_| 1.0);
+        Some(self.error? * self.expiry * away.sqrt())
     }
 
     /// The pairs that the line was fitted to.

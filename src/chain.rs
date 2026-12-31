@@ -5,7 +5,7 @@ use crate::implied_vol;
 use crate::math::quantile;
 use crate::parity;
 use crate::surface::{Svi, Target};
-use crate::types::{Market, OptionKind, PricingError, Vanilla};
+use crate::types::{ForwardCurve, OptionKind, PricingError, Vanilla};
 
 /// One quoted option.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,11 +23,16 @@ pub struct Quote {
 /// The error of a price, which is never less than half the step that the prices
 /// are rounded to, becomes an error of the volatility. That is how later fits
 /// know which quotes to trust.
-pub fn implied_vols(m: &Market, quotes: &[Quote]) -> Vec<Result<VolQuote, PricingError>> {
+pub fn implied_vols(
+    m: impl Into<ForwardCurve>,
+    quotes: &[Quote],
+) -> Vec<Result<VolQuote, PricingError>> {
+    let curve = m.into();
     let rounding = 0.5 * tick(quotes);
     quotes
         .iter()
         .map(|q| {
+            let m = &curve.at(q.option.expiry);
             let vol = implied_vol::european(m, &q.option, q.price)?;
             // Tiny prices do not change in proportion to the volatility, so solve
             // for both ends. Below the lowest possible price, any volatility from
@@ -142,9 +147,10 @@ impl Verdict {
 /// assert!((surface.vol(90.0, 0.5)? - 0.21).abs() < 1e-3);
 /// # Ok::<(), options_pricer::PricingError>(())
 /// ```
-pub fn screen(m: &Market, quotes: &[Quote]) -> Vec<Verdict> {
+pub fn screen(m: impl Into<ForwardCurve>, quotes: &[Quote]) -> Vec<Verdict> {
+    let curve = m.into();
     let rounding = 0.5 * tick(quotes);
-    let mut verdicts: Vec<Verdict> = implied_vols(m, quotes)
+    let mut verdicts: Vec<Verdict> = implied_vols(&curve, quotes)
         .into_iter()
         .zip(quotes)
         .map(|(vol, quote)| match vol {
@@ -163,8 +169,8 @@ pub fn screen(m: &Market, quotes: &[Quote]) -> Vec<Verdict> {
     dates.sort_by(f64::total_cmp);
     dates.dedup();
     for expiry in dates {
-        let forward = m.forward(expiry);
-        let disputed = parity::disputed(m.spot, quotes, expiry);
+        let forward = curve.at(expiry).forward(expiry);
+        let disputed = parity::disputed(curve.spot(), quotes, expiry);
         let mut entries: Vec<Entry> = Vec::new();
         for (place, (quote, verdict)) in quotes.iter().zip(&verdicts).enumerate() {
             let Some(vol) = verdict.vol().filter(|v| v.expiry == expiry) else {

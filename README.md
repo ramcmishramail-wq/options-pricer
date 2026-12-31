@@ -22,8 +22,8 @@ It also has:
 - **Heston model:** pricing by a single integral, simulation, and calibration to a volatility surface.
 - **Volatility surface:** SVI curves fitted to quotes without allowing butterfly arbitrage, a check for calendar arbitrage, and Dupire local volatility. Quotes that are old or wrong are found and left out.
 - **Chances of the final price:** how likely the quotes make each share price at expiry.
-- **Option tables:** reads the table that an exchange shows, with calls left and puts right of the strike, or a plain list of prices.
-- **Interest and dividends from quotes:** the rates and forward prices that calls and puts agree on. Prices that are out of line with the rest are pointed out.
+- **Option tables:** reads the tables that an exchange shows, with calls left and puts right of the strike, or a plain list of prices. Several expiries can be read together.
+- **Interest and dividends from quotes:** the rates, the forward price of each expiry and even the share price that calls and puts agree on. Prices that are out of line with the rest are pointed out.
 - **Portfolio risk:** the value and Greeks of a whole book, a stress test over spot and volatility, value at risk, and a day's profit split by cause.
 - **Hedging simulator:** the profit and loss of a delta hedge that is adjusted only now and then, with trading costs and a volatility you did not expect.
 
@@ -195,54 +195,63 @@ This works for European options. `smile`, `surface` and `chances` do it on their
 
 ## Option tables from an exchange
 
-The same commands read the table on [NSE's option chain page](https://www.nseindia.com/option-chain) and others with that layout. Download it or copy it into a file, and say how long the options have left:
+The same commands read the table on [NSE's option chain page](https://www.nseindia.com/option-chain) and others with that layout. Each table has the options of one expiry. Download one or more, or copy them into files, and say how long the options of each have left:
 
 ```console
-$ optpricer surface --file data/sample_table.csv --expiry 30d
-Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
-Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
+$ optpricer surface --file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d
+Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.
+Read from the calls and puts: spot 24011.17, rate 6.35% (give or take 0.83%), dividend yield 0.99%
 
- expiry  quotes         a        b      rho        m        s   vol error
-  0.082      41   0.00093   0.0059  -0.9012   0.0363   0.0253      0.020%
+ expiry  quotes    forward         a        b      rho        m        s   vol error
+  0.082      41   24117.41   0.00093   0.0059  -0.9024   0.0365   0.0251      0.020%
+  0.159      27   24216.14   0.00165   0.0117  -0.7293   0.0431   0.0327      0.020%
 
-The curves follow 41 of the 77 quotes. Another 34 are in the money and say less about volatility.
-The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.24% volatility, and the curve says 14.62%.
+The curves follow 68 of the 125 quotes. Another 54 are in the money and say less about volatility.
+The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.25% volatility, and the curve says 14.63%.
 The call 24900 for expiry 0.082 looks old or wrong: 115.125 means 13.83% volatility, and the curve says 11.61%.
+The call 25000 for expiry 0.159 looks old or wrong: 104.925 means 9.57% volatility, and the curve says 11.62%.
 
 Implied / local volatility
- expiry        22816.52        23416.95        24017.39        24617.82        25218.25
-  0.082 15.56% / 18.57% 14.39% / 16.01% 13.20% / 13.41% 12.05% / 10.96% 11.27% / 10.07%
+ expiry        21610.05        22810.61        24011.17        25211.73        26412.29
+  0.082 17.77% / 23.52% 15.57% / 18.60% 13.22% / 13.45% 11.28% / 10.06% 11.01% / 10.98%
+  0.159 17.50% / 22.62% 15.45% / 18.17% 13.28% / 13.54%  11.37% / 9.74% 10.97% / 10.92%
 
 No static arbitrage within 3 standard deviations.
 ```
 
 Real tables are messier than a textbook. Options that nobody bids for have no usable price, buyers and sellers of others are hundreds of points apart, and some prices are hours old. So the price halfway between bid and ask counts for less the further the two are apart. At each strike the curve follows the option that is out of the money, and prices far off the curve through the others are left out. [How this is done](docs/methods.md#volatility-surface), and how much it helps, is in the guide.
 
-The curve also tells how likely the prices make each final level of the index:
+Dividends are paid on a few days of the year, so no single dividend yield suits every expiry. Each one therefore keeps the forward price that its own calls and puts agree on. Otherwise good prices would [start to look wrong](docs/methods.md#interest-and-dividends-from-option-prices). Two expiries also show how much of a forward price is dividends, which brings the share price closer to the truth: 24,011.17 here, against 24,017.39 from the first table alone. The tables were made with 24,012.35.
+
+The curves also tell how likely the prices make each final level of the index:
 
 ```console
-$ optpricer chances --file data/sample_table.csv --expiry 30d
-Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
-Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
+$ optpricer chances --file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d
+Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.
+Read from the calls and puts: spot 24011.17, rate 6.35% (give or take 0.83%), dividend yield 0.99%
 
 Levels that the price ends below with this chance
  expiry    forward        10%        25%        50%        75%        90%
-  0.082   24117.41   22906.99   23583.84   24221.55   24751.30   25174.18
+  0.082   24117.41   22906.08   23583.23   24221.64   24752.06   25174.76
+  0.159   24216.14   22520.96   23508.30   24392.66   25085.99   25646.19
 
 Chance to end below
- expiry   22800.00   23400.00   24000.00   24600.00   25200.00
-  0.082       8.5%      19.8%      40.2%      68.1%      90.6%
+ expiry   21600.00   22800.00   24000.00   25200.00   26400.00
+  0.082       1.2%       8.5%      40.2%      90.6%      99.8%
+  0.159       3.9%      13.1%      37.4%      78.8%      97.8%
 
 This is what the prices of options imply. It is not a forecast.
 ```
 
-So these prices give the index a chance of 8 in 10 to end between about 22,900 and 25,200. That takes into account that low strikes have a higher volatility. Without it, the chances would be off by up to 5 points. It is not a forecast, though: people pay extra for protection, so a fall looks more likely than it tends to be. The guide explains [how it works and what such a chance means](docs/methods.md#chances-of-the-final-price).
+So these prices give the index a chance of 8 in 10 to end between about 22,900 and 25,200 in 30 days, and between 22,500 and 25,650 in 58. That takes into account that low strikes have a higher volatility. Without it, the chances would be off by up to 5 points for 30 days and 7 for 58. It is not a forecast, though: people pay extra for protection, so a fall looks more likely than it tends to be. The guide explains [how it works and what such a chance means](docs/methods.md#chances-of-the-final-price).
+
+One file can hold several tables too. Put a line such as `Expiry 30d` above each, and leave out `--expiry`.
 
 [The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Paste the table under "Your quotes" or open the file there, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that. The page takes everything else from the prices, and the table stays on your device.
 
 ![The page with the chances that the sample table gives to each final share price](docs/quotes.png)
 
-The table in [`data/sample_table.csv`](data/sample_table.csv) is made up by [`examples/sample_table.rs`](examples/sample_table.rs), from an index at 24,012.35 and an interest rate of 6.5%. Two of its prices are old on purpose, and the command found both. The options expire too soon to pin down the rate, but the curve does not depend on it: the forward price is what counts.
+The tables in [`data/sample_table.csv`](data/sample_table.csv) and [`data/sample_table_later.csv`](data/sample_table_later.csv) are made up by [`examples/sample_table.rs`](examples/sample_table.rs), with an interest rate of 6.5%. Three of the prices are old on purpose, and the command found all three. The options expire too soon to pin down the rate, but the curves do not depend on it: the forward prices are what counts.
 
 ## Hedging in practice
 
@@ -268,7 +277,7 @@ cargo test
 - Interest rates are constant. Volatility is too, except in the Heston and local-volatility models.
 - The chances of the final price are what the prices of European options imply on the day of expiry. They are not a forecast, and beyond the last strike they are a guess.
 - Dated cash dividends work only with the finite-difference solver. The other methods take a continuous yield.
-- The reader for exchange tables follows the one on NSE's website in December 2026, but no downloaded file has been tried yet. It takes one expiry at a time.
+- The reader for exchange tables follows the one on NSE's website in December 2026, but no downloaded file has been tried yet.
 - A book holds options on one underlying. Its value at risk assumes normally distributed returns, which have fewer large moves than real ones.
 - Closed-form barriers assume the barrier is watched continuously. A barrier checked once a day is worth a little more for a knock-out and less for a knock-in.
 - The simulated American price allows exercise only on the simulated dates (50 by default), so it sits slightly below the tree and the grid.

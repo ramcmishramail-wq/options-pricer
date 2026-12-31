@@ -14,8 +14,8 @@ use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    asian, black_scholes, heston, implied_vol, monte_carlo, Greeks, HestonParams, Market, McConfig,
-    McResult, OptionKind, Style, Vanilla,
+    asian, black_scholes, heston, implied_vol, monte_carlo, ForwardCurve, Greeks, HestonParams,
+    Market, McConfig, McResult, OptionKind, Style, Vanilla,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -61,6 +61,7 @@ COMMANDS
             they are missing. The file can also be the option table of an
             exchange, with the calls left of the strike and the puts right of it.
             Then say when they expire   --file <table> --expiry 30d
+            Several expiries at once    --file <one>,<other> --expiry 30d,58d
 
 MARKET AND CONTRACT
   --spot 100      Price of the underlying
@@ -156,20 +157,7 @@ impl Args {
     }
 
     fn expiry(&mut self) -> CliResult<f64> {
-        let text = self.required("expiry")?;
-        let years = match text.strip_suffix('d') {
-            Some(days) => parse_number(days).map(|d| d / 365.0),
-            None => parse_number(&text),
-        };
-        match years {
-            Some(years) if years > 100.0 => Err(format!(
-                "--expiry: `{text}` means over 100 years. Write the time left in years or days (90d)"
-            )),
-            Some(years) => Ok(years),
-            None => Err(format!(
-                "--expiry: `{text}` is not a number of years or days (90d)"
-            )),
-        }
+        parse_expiry(&self.required("expiry")?)
     }
 
     /// Market without a volatility, for commands that do not take one.
@@ -250,6 +238,23 @@ fn parse_number(text: &str) -> Option<f64> {
     };
     let value = digits.trim().parse::<f64>().ok()? * scale;
     value.is_finite().then_some(value)
+}
+
+/// Years, or days when written like `90d`.
+fn parse_expiry(text: &str) -> CliResult<f64> {
+    let years = match text.strip_suffix('d') {
+        Some(days) => parse_number(days).map(|d| d / 365.0),
+        None => parse_number(text),
+    };
+    match years {
+        Some(years) if years > 100.0 => Err(format!(
+            "--expiry: `{text}` means over 100 years. Write the time left in years or days (90d)"
+        )),
+        Some(years) => Ok(years),
+        None => Err(format!(
+            "--expiry: `{text}` is not a number of years or days (90d)"
+        )),
+    }
 }
 
 fn say<E: std::fmt::Display>(e: E) -> String {
@@ -618,26 +623,51 @@ fn read_file(path: &str) -> CliResult<String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
-/// Reads the file with the option prices, once all other options are taken. Also
+/// Reads the files with the option prices, once all other options are taken. Also
 /// gives a line on where the prices come from, unless it goes without saying.
 fn read_quotes(mut a: Args) -> CliResult<(Vec<chain::Quote>, String)> {
-    let path = a.required("file")?;
-    let expiry = match a.values.contains_key("expiry") {
-        true => Some(a.expiry()?),
-        false => None,
-    };
+    let file = a.required("file")?;
+    let expiries = a.text("expiry").unwrap_or_default();
     a.finish()?;
-    if expiry.is_some_and(|years| years <= 0.0) {
-        return Err("--expiry must be above zero".into());
+    // The name of one file can have a comma in it.
+    let paths: Vec<&str> = match std::path::Path::new(&file).exists() {
+        true => vec![&file],
+        false => file.split(',').map(str::trim).collect(),
+    };
+    let texts: Vec<String> = paths
+        .iter()
+        .map(|p| read_file(p))
+        .collect::<CliResult<_>>()?;
+    let explain = |(place, e): (usize, table::ParseError)| format!("{}: {e}", paths[place]);
+
+    // Every file that does not say when its options expire takes the next time.
+    let mut left = expiries.split(',').filter(|_| !expiries.is_empty());
+    let mut undated = Vec::new();
+    let mut tables: Vec<(&str, Option<f64>)> = Vec::new();
+    for (place, text) in texts.iter().enumerate() {
+        let mut years = None;
+        if !table::has_expiries(text).map_err(|e| explain((place, e)))? {
+            undated.push(paths[place]);
+            years = left.next().map(parse_expiry).transpose()?;
+        }
+        if years.is_some_and(|years| years <= 0.0) {
+            return Err("--expiry must be above zero".into());
+        }
+        tables.push((text, years));
     }
-    let text = read_file(&path)?;
-    let explain = |e| format!("{path}: {e}");
-    if expiry.is_none() && !table::has_expiries(&text).map_err(explain)? {
-        return Err(format!(
-            "{path} does not say when its options expire. Add the time left, such as --expiry 30d"
-        ));
+    let missing = tables.iter().filter(|table| table.1.is_some()).count() < undated.len();
+    if missing || left.next().is_some() {
+        return Err(match &undated[..] {
+            [] => format!("--expiry is not needed: {file} already says when its options expire"),
+            [path] => format!("--expiry must say when the options in {path} expire, such as 30d"),
+            _ => format!(
+                "--expiry must say when the options in {} expire, in this order, such as 30d,58d",
+                undated.join(" and ")
+            ),
+        });
     }
-    let table = table::read(&text, expiry).map_err(explain)?;
+
+    let table = table::read_all(&tables).map_err(explain)?;
     let (source, missing) = match table.source {
         Source::Price => ("", "price"),
         Source::BidAsk => ("Prices are halfway between bid and ask. ", "bid or no ask"),
@@ -714,52 +744,55 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
 
 /// The quotes and their market, and notes on where the prices, the spot and the
 /// rates came from.
-fn read_chain(mut a: Args) -> CliResult<(Market, Vec<chain::Quote>, String)> {
-    let spot = a.number_if_given("spot")?;
+fn read_chain(mut a: Args) -> CliResult<(ForwardCurve, Vec<chain::Quote>, String)> {
+    let given = a.number_if_given("spot")?;
     let rate = a.number_if_given("rate")?;
     let dividend = a.number_if_given("dividend")?;
     let (quotes, mut note) = read_quotes(a)?;
-    let spot_used = spot_or_found(spot, &quotes)?;
-    let mut m = Market::new(spot_used, rate.unwrap_or(0.0), dividend.unwrap_or(0.0), 0.0);
+    let spot = spot_or_found(given, &quotes)?;
     let mut read = Vec::new();
-    if spot.is_none() {
-        read.push(format!("spot {}", fixed(m.spot, 2)));
+    if given.is_none() {
+        read.push(format!("spot {}", fixed(spot, 2)));
     }
-    if rate.is_none() || dividend.is_none() {
-        match Parity::fit(m.spot, &quotes) {
-            Err(e) => {
-                let missing = match (rate, dividend) {
-                    (None, None) => "Rate and dividend yield",
-                    (None, _) => "Rate",
-                    _ => "Dividend yield",
-                };
-                note += &format!("{missing} taken as 0: {e}\n");
-            }
-            Ok(found) => {
-                // The forward price fixes the difference between the two rates, so
-                // with one of them the other follows.
-                let difference = found.rate - found.dividend;
-                m.rate = rate.unwrap_or(dividend.map_or(found.rate, |q| q + difference));
-                m.dividend = m.rate - difference;
-                if rate.is_none() {
-                    let error = found.error.map_or(String::new(), |error| {
-                        format!(" (give or take {})", percent(error, 2))
-                    });
-                    read.push(format!("rate {}{error}", percent(m.rate, 2)));
-                }
-                if dividend.is_none() {
-                    read.push(format!("dividend yield {}", percent(m.dividend, 2)));
-                }
-            }
+    let plain = Market::new(spot, rate.unwrap_or(0.0), dividend.unwrap_or(0.0), 0.0);
+    let curve = match Parity::fit(spot, &quotes) {
+        _ if rate.is_some() && dividend.is_some() => ForwardCurve::from(&plain),
+        Err(e) => {
+            let missing = match (rate, dividend) {
+                (None, None) => "Rate and dividend yield",
+                (None, _) => "Rate",
+                _ => "Dividend yield",
+            };
+            note += &format!("{missing} taken as 0: {e}\n");
+            ForwardCurve::from(&plain)
         }
-    }
+        Ok(found) => {
+            let curve = found.curve(rate, dividend).map_err(say)?;
+            if rate.is_none() {
+                let error = found.error.map_or(String::new(), |error| {
+                    format!(" (give or take {})", percent(error, 2))
+                });
+                read.push(format!("rate {}{error}", percent(curve.rate(), 2)));
+            }
+            if dividend.is_none() {
+                let yield_ = curve.rate() - found.rate + found.dividend;
+                read.push(format!("dividend yield {}", percent(yield_, 2)));
+            }
+            curve
+        }
+    };
     if !read.is_empty() {
         note += &format!("Read from the calls and puts: {}\n", read.join(", "));
     }
     if !note.is_empty() {
         note.push('\n');
     }
-    Ok((m, quotes, note))
+    Ok((curve, quotes, note))
+}
+
+/// A price as people write it, without the noise of adding two others.
+fn typed(price: f64) -> f64 {
+    (1e6 * price).round() / 1e6
 }
 
 fn kind_name(q: &chain::Quote) -> String {
@@ -775,16 +808,17 @@ fn cmd_surface(a: Args) -> CliResult<String> {
     let mut out = note;
     let _ = writeln!(
         out,
-        "{:>7} {:>7} {:>9} {:>8} {:>8} {:>8} {:>8} {:>11}",
-        "expiry", "quotes", "a", "b", "rho", "m", "s", "vol error"
+        "{:>7} {:>7} {:>10} {:>9} {:>8} {:>8} {:>8} {:>8} {:>11}",
+        "expiry", "quotes", "forward", "a", "b", "rho", "m", "s", "vol error"
     );
     for s in surface.slices() {
         let v = s.svi;
         let _ = writeln!(
             out,
-            "{:>7.3} {:>7} {:>9.5} {:>8.4} {:>8.4} {:>8.4} {:>8.4} {:>11}",
+            "{:>7.3} {:>7} {:>10.2} {:>9.5} {:>8.4} {:>8.4} {:>8.4} {:>8.4} {:>11}",
             s.expiry,
             used.iter().filter(|q| q.expiry == s.expiry).count(),
+            surface.forward(s.expiry).map_err(say)?,
             v.a,
             v.b,
             v.rho,
@@ -828,20 +862,24 @@ fn cmd_surface(a: Args) -> CliResult<String> {
                 writeln!(
                     out,
                     "{name} looks old or wrong: {} means {} volatility, and the curve says {}.",
-                    q.price,
+                    typed(q.price),
                     percent(v.vol, 2),
                     percent(curve, 2)
                 )
             }
             Verdict::Impossible(_) => {
-                writeln!(out, "{name} cannot be worth {} at any volatility.", q.price)
+                writeln!(
+                    out,
+                    "{name} cannot be worth {} at any volatility.",
+                    typed(q.price)
+                )
             }
             _ => Ok(()),
         };
     }
 
     let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
-    let strikes = levels_around(&m, &used);
+    let strikes = levels_around(m.spot(), &used);
     for k in strikes {
         let _ = write!(out, "{k:>16.2}");
     }
@@ -879,13 +917,13 @@ fn cmd_surface(a: Args) -> CliResult<String> {
 
 /// Five levels around the spot, a round step apart, that stay within the strikes
 /// of the quotes.
-fn levels_around(m: &Market, quotes: &[VolQuote]) -> [f64; 5] {
-    let reach = |q: &VolQuote| (q.strike / m.spot - 1.0).abs();
+fn levels_around(spot: f64, quotes: &[VolQuote]) -> [f64; 5] {
+    let reach = |q: &VolQuote| (q.strike / spot - 1.0).abs();
     let reach = quotes.iter().map(reach).fold(0.0, f64::max);
     let steps = [0.1, 0.05, 0.025, 0.01, 0.005];
     let fits = |step: &f64| 2.0 * step <= reach + 1e-9;
     let step = steps.into_iter().find(fits).unwrap_or(0.0025);
-    [-2.0, -1.0, 0.0, 1.0, 2.0].map(|n| m.spot * (1.0 + n * step))
+    [-2.0, -1.0, 0.0, 1.0, 2.0].map(|n| spot * (1.0 + n * step))
 }
 
 fn cmd_chances(mut a: Args) -> CliResult<String> {
@@ -898,7 +936,7 @@ fn cmd_chances(mut a: Args) -> CliResult<String> {
     let levels = levels.unwrap_or_else(|| {
         // The quoted strikes next to them, which people know.
         let away = |q: &VolQuote, level: f64| (q.strike - level).abs();
-        let mut strikes = levels_around(&m, &used)
+        let mut strikes = levels_around(m.spot(), &used)
             .iter()
             .filter_map(|&l| used.iter().min_by(|a, b| away(a, l).total_cmp(&away(b, l))))
             .map(|q| q.strike)
@@ -915,7 +953,8 @@ fn cmd_chances(mut a: Args) -> CliResult<String> {
         let _ = write!(out, "{:>11}", percent(chance, 0));
     }
     for s in surface.slices() {
-        let _ = write!(out, "\n{:>7.3}{:>11.2}", s.expiry, m.forward(s.expiry));
+        let forward = surface.forward(s.expiry).map_err(say)?;
+        let _ = write!(out, "\n{:>7.3}{forward:>11.2}", s.expiry);
         for chance in chances {
             let level = surface.quantile(chance, s.expiry).map_err(say)?;
             let _ = write!(out, "{level:>11.2}");
@@ -968,7 +1007,7 @@ fn cmd_smile(a: Args) -> CliResult<String> {
         let model = fit
             .as_ref()
             .ok()
-            .and_then(|f| heston::smile_vol(&m, &f.params, &q.option).ok())
+            .and_then(|f| heston::smile_vol(&m.at(q.option.expiry), &f.params, &q.option).ok())
             .map_or("-".into(), |v| percent(v, 2));
         let _ = writeln!(out, "{vol:>10}{model:>10}{remark}");
     }

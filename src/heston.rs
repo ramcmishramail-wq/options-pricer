@@ -13,7 +13,8 @@ use crate::monte_carlo::{run, McConfig, McResult};
 use crate::optimize::least_squares;
 use crate::rng::Rng;
 use crate::types::{
-    invalid, non_negative, positive, Market, OptionKind, PricingError, Result, Vanilla,
+    invalid, non_negative, positive, ForwardCurve, Market, OptionKind, PricingError, Result,
+    Vanilla,
 };
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -294,7 +295,8 @@ pub struct Calibration {
 /// Parameters are searched on transformed scales that keep them in range. Price
 /// errors are divided by vega, which makes them volatility errors to first
 /// order without inverting a price at every step.
-pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
+pub fn calibrate(m: impl Into<ForwardCurve>, quotes: &[VolQuote]) -> Result<Calibration> {
+    let curve = m.into();
     if quotes.len() < 5 {
         return Err(invalid(
             "number of quotes",
@@ -306,12 +308,13 @@ pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
         .iter()
         .map(|q| {
             let o = Vanilla::call(q.strike, q.expiry);
-            let market = m.with_vol(q.vol);
-            let vega = black_scholes::greeks(&market, &o)?.vega;
+            let m = curve.at(q.expiry).with_vol(q.vol);
+            let vega = black_scholes::greeks(&m, &o)?.vega;
             non_negative("error", q.error)?;
             Ok((
+                m,
                 o,
-                black_scholes::price(&market, &o)?,
+                black_scholes::price(&m, &o)?,
                 q.weight() / vega.max(1e-4 * m.spot),
             ))
         })
@@ -328,7 +331,7 @@ pub fn calibrate(m: &Market, quotes: &[VolQuote]) -> Result<Calibration> {
         let params = decode(x);
         targets
             .iter()
-            .map(|(o, target, scale)| Ok(scale * (price(m, &params, o)? - target)))
+            .map(|(m, o, target, scale)| Ok(scale * (price(m, &params, o)? - target)))
             .collect()
     };
     let mean_var = quotes.iter().map(|q| q.vol * q.vol).sum::<f64>() / quotes.len() as f64;

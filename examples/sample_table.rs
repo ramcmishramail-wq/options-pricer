@@ -1,25 +1,28 @@
-//! Writes the made-up option table in `data/sample_table.csv`. It has the layout
-//! of the National Stock Exchange of India: calls on the left, puts on the right.
+//! Writes the made-up option tables in `data/sample_table.csv` and
+//! `data/sample_table_later.csv`, one for each expiry. They have the layout of the
+//! National Stock Exchange of India: calls on the left, puts on the right.
 //!
 //! The prices come from a Heston model with known parameters. Buyers bid a little
 //! less and sellers ask a little more, and the gap between them widens for options
-//! in the money, some of which have no buyer at all. The prices of two options
-//! are old. Nothing in the table is market data.
+//! in the money, some of which have no buyer at all. The prices of three options
+//! are old. Nothing in the tables is market data.
 //!
 //! ```text
-//! cargo run --release --example sample_table > data/sample_table.csv
+//! cargo run --release --example sample_table 30 > data/sample_table.csv
+//! cargo run --release --example sample_table 58 > data/sample_table_later.csv
 //! ```
 
 use options_pricer::rng::Rng;
 use options_pricer::{heston, HestonParams, Market, OptionKind, Vanilla};
 
 const SPOT: f64 = 24_012.35;
-const EXPIRY: f64 = 30.0 / 365.0;
 
-/// Options whose prices are from a time when the index stood elsewhere.
-const OLD: [(OptionKind, f64, f64); 2] = [
-    (OptionKind::Put, 23_300.0, 23_840.0),
-    (OptionKind::Call, 24_900.0, 24_190.0),
+/// Days left, strike and type of the options whose prices are from a time when the
+/// index stood elsewhere, and where that was.
+const OLD: [(f64, f64, OptionKind, f64); 3] = [
+    (30.0, 23_300.0, OptionKind::Put, 23_840.0),
+    (30.0, 24_900.0, OptionKind::Call, 24_190.0),
+    (58.0, 25_000.0, OptionKind::Call, 23_770.0),
 ];
 
 /// A number with this many decimals and commas after the thousands, the lakhs
@@ -47,10 +50,11 @@ fn grouped(value: f64, decimals: usize) -> String {
 /// The cells for one option: open interest, its change, volume, volatility, last
 /// price, its change, bid quantity, bid, ask and ask quantity.
 fn cells(option: &Vanilla, rng: &mut Rng) -> options_pricer::Result<Vec<String>> {
+    let days = (365.0 * option.expiry).round();
     let old = OLD
         .iter()
-        .find(|old| (old.0, old.1) == (option.kind, option.strike));
-    let spot = old.map_or(SPOT, |old| old.2);
+        .find(|old| (old.0, old.1, old.2) == (days, option.strike, option.kind));
+    let spot = old.map_or(SPOT, |old| old.3);
     let params = HestonParams {
         v0: 0.0175,
         kappa: 3.0,
@@ -61,20 +65,23 @@ fn cells(option: &Vanilla, rng: &mut Rng) -> options_pricer::Result<Vec<String>>
     let market = |spot| Market::new(spot, 0.065, 0.012, 0.0);
     let price = heston::price(&market(spot), &params, option)?;
 
-    // How far the option is in the money, in points.
+    // How far the option is in the money, in points. Later expiries trade less, so
+    // buyers and sellers are further apart.
     let inside = option.kind.sign() * (SPOT - option.strike);
-    let gap = if inside > 0.0 {
-        0.5 + rng.uniform() + inside * 0.05_f64.powf(0.5 + rng.uniform())
-    } else {
-        (0.012 * price * (0.3 + rng.uniform())).max(0.05)
-    };
+    let wider = if days > 30.0 { 2.0 } else { 1.0 };
+    let gap = wider
+        * if inside > 0.0 {
+            0.5 + rng.uniform() + inside * 0.05_f64.powf(0.5 + rng.uniform())
+        } else {
+            (0.012 * price * (0.3 + rng.uniform())).max(0.05)
+        };
     let middle = price + 0.6 * gap * (rng.uniform() - 0.5);
     let bid = (20.0 * (middle - gap)).floor() / 20.0;
     let ask = (20.0 * (middle + gap)).ceil() / 20.0;
 
     // Most trades are in options near the money.
     let distance = (inside / SPOT / 0.03).abs();
-    let interest = 60_000.0 * (-distance).exp() * (0.4 + rng.uniform());
+    let interest = 60_000.0 * (-distance).exp() * (0.4 + rng.uniform()) / wider.powi(3);
     let round = if option.strike % 500.0 == 0.0 {
         3.0
     } else {
@@ -113,17 +120,23 @@ fn cells(option: &Vanilla, rng: &mut Rng) -> options_pricer::Result<Vec<String>>
 }
 
 fn main() -> options_pricer::Result<()> {
+    let days = std::env::args().nth(1).unwrap_or("30".into());
+    let expiry = days.parse::<f64>().expect("a number of days") / 365.0;
+    let strikes = match days.as_str() {
+        "30" => (22_000..=26_000).step_by(100),
+        _ => (21_600..=26_800).step_by(200),
+    };
     let names = "OI,CHNG IN OI,VOLUME,IV,LTP,CHNG,BID QTY,BID,ASK,ASK QTY,STRIKE,\
                  BID QTY,BID,ASK,ASK QTY,CHNG,LTP,IV,VOLUME,CHNG IN OI,OI";
-    println!("# Made-up quotes from examples/sample_table.rs: index at 24012.35, 30 days left");
+    println!("# Made-up quotes from examples/sample_table.rs: index at {SPOT}, {days} days left");
     println!("CALLS,,PUTS");
     println!(",{names},");
     let mut rng = Rng::new(2027);
-    for strike in (22_000..=26_000).step_by(100) {
+    for strike in strikes {
         let strike = f64::from(strike);
-        let calls = cells(&Vanilla::call(strike, EXPIRY), &mut rng)?;
+        let calls = cells(&Vanilla::call(strike, expiry), &mut rng)?;
         // The bid stays left of the ask, but everything else is mirrored.
-        let puts = cells(&Vanilla::put(strike, EXPIRY), &mut rng)?;
+        let puts = cells(&Vanilla::put(strike, expiry), &mut rng)?;
         let mirrored = [6, 7, 8, 9, 5, 4, 3, 2, 1, 0].map(|i| puts[i].as_str());
         let strike = grouped(strike, 2);
         println!(",{},{strike},{},", calls.join(","), mirrored.join(","));

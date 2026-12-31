@@ -16,7 +16,7 @@ use crate::math::{norm_cdf, norm_pdf, quantile};
 use crate::monte_carlo::{run, McConfig, McResult};
 use crate::optimize::least_squares;
 use crate::rng::Rng;
-use crate::types::{finite, invalid, non_negative, positive, Market, Result, Vanilla};
+use crate::types::{finite, invalid, non_negative, positive, ForwardCurve, Result, Vanilla};
 
 /// Raw SVI parameters of one expiry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -238,7 +238,7 @@ pub enum Arbitrage {
 /// Volatility for any strike and expiry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
-    market: Market,
+    curve: ForwardCurve,
     slices: Vec<Slice>,
 }
 
@@ -276,15 +276,15 @@ impl Point {
 impl Surface {
     /// Fits one curve for each expiry with at least five strikes. An expiry with
     /// fewer gets none of its own: like on any other day, the volatility there
-    /// follows from the curves around it. The `vol` field of `m` is ignored.
+    /// follows from the curves around it. The volatility of a market is ignored.
     ///
     /// No curve offers a butterfly for less than nothing, even if the quotes do.
     /// Apart from that the curves follow every quote, so a wrong price bends them.
     /// For prices from a real market, [`chain::screen`](crate::chain::screen)
     /// first picks the quotes worth following.
-    pub fn fit(m: &Market, quotes: &[VolQuote]) -> Result<Self> {
-        let market = m.with_vol(0.0);
-        market.validate()?;
+    pub fn fit(m: impl Into<ForwardCurve>, quotes: &[VolQuote]) -> Result<Self> {
+        let curve = m.into();
+        curve.validate()?;
         let mut quotes = quotes.to_vec();
         for q in &quotes {
             positive("strike", q.strike)?;
@@ -301,7 +301,7 @@ impl Surface {
             let count = rest.iter().take_while(|q| q.expiry == expiry).count();
             let (group, others) = rest.split_at(count);
             rest = others;
-            let forward = market.forward(expiry);
+            let forward = curve.at(expiry).forward(expiry);
             let targets: Vec<Target> = group
                 .iter()
                 .map(|q| Target {
@@ -324,12 +324,13 @@ impl Surface {
             let name = "number of strikes for one expiry";
             return Err(invalid(name, most as f64, "at least 5"));
         }
-        Ok(Surface { market, slices })
+        Ok(Surface { curve, slices })
     }
 
     /// Builds a surface from known curves.
-    pub fn from_slices(m: &Market, mut slices: Vec<Slice>) -> Result<Self> {
-        m.with_vol(0.0).validate()?;
+    pub fn from_slices(m: impl Into<ForwardCurve>, mut slices: Vec<Slice>) -> Result<Self> {
+        let curve = m.into();
+        curve.validate()?;
         if slices.is_empty() {
             return Err(invalid("number of slices", 0.0, "at least 1"));
         }
@@ -342,10 +343,7 @@ impl Surface {
             positive("smallest total variance", lowest)?;
         }
         slices.sort_by(|a, b| a.expiry.total_cmp(&b.expiry));
-        Ok(Surface {
-            market: m.with_vol(0.0),
-            slices,
-        })
+        Ok(Surface { curve, slices })
     }
 
     pub fn slices(&self) -> &[Slice] {
@@ -385,12 +383,17 @@ impl Surface {
         }
     }
 
-    /// The logarithm of a level over the forward price.
-    fn moneyness(&self, level: f64, time: f64) -> Result<f64> {
-        let forward = self.market.forward(time);
+    /// The forward price at any expiry.
+    pub fn forward(&self, expiry: f64) -> Result<f64> {
+        let forward = self.curve.at(expiry).forward(expiry);
         // Extreme rates can carry it out of range.
         positive("forward price", forward)?;
-        Ok((level / forward).ln())
+        Ok(forward)
+    }
+
+    /// The logarithm of a level over the forward price.
+    fn moneyness(&self, level: f64, time: f64) -> Result<f64> {
+        Ok((level / self.forward(time)?).ln())
     }
 
     /// Implied volatility at a strike and expiry.
@@ -428,8 +431,7 @@ impl Surface {
         if !(chance > 0.0 && chance < 1.0) {
             return Err(invalid("chance", chance, "between 0 and 1"));
         }
-        let forward = self.market.forward(expiry);
-        positive("forward price", forward)?;
+        let forward = self.forward(expiry)?;
         let below = |k: f64| self.point(k, expiry).chance_below(k) < chance;
         let mut reach = self.point(0.0, expiry).w.sqrt();
         let (mut low, mut high) = (-reach, reach);
@@ -493,7 +495,7 @@ impl Surface {
         for (i, slice) in self.slices.iter().enumerate() {
             let t = slice.expiry;
             let sd = self.point(0.0, t).w.sqrt();
-            let strike = |k: f64| self.market.forward(t) * k.exp();
+            let strike = |k: f64| self.curve.at(t).forward(t) * k.exp();
             let nodes = || (-NODES..=NODES).map(|j| width * sd * j as f64 / NODES as f64);
             if let Some(k) = nodes().find(|&k| self.point(k, t).density(k) < 0.0) {
                 found.push(Arbitrage::Butterfly {
@@ -523,7 +525,7 @@ impl Surface {
         o.validate()?;
         positive("expiry", o.expiry)?;
         config.validate()?;
-        let m = &self.market;
+        let m = self.curve.at(o.expiry);
         let n = config.steps;
         // Shorter steps at the start, where the local volatility is steepest.
         let times: Vec<f64> = (0..=n)
@@ -571,7 +573,7 @@ impl LocalVolTable {
         let sd = surface.point(0.0, time).w.sqrt();
         let low = -6.0 * sd;
         let step = 12.0 * sd / NODES as f64;
-        let forward = surface.market.forward(time);
+        let forward = surface.forward(time)?;
         let vols = (0..=NODES)
             .map(|j| surface.local_vol(forward * (low + step * j as f64).exp(), time))
             .collect::<Result<_>>()?;

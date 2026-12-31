@@ -25,7 +25,7 @@ pub(crate) type Result<T> = std::result::Result<T, ParseError>;
 /// A line of the text, cut into cells.
 #[derive(Debug, Clone)]
 pub(crate) struct Row<'a> {
-    line: usize,
+    pub line: usize,
     cells: Vec<&'a str>,
 }
 
@@ -43,29 +43,29 @@ pub(crate) struct Sheet<'a> {
 }
 
 impl<'a> Sheet<'a> {
-    /// Takes the first line that `is_header` accepts as the header and leaves out
-    /// what is above it. Blank lines and lines starting with `#` are skipped.
-    /// `None` if there is no header.
-    pub fn read(text: &'a str, is_header: impl Fn(&Row) -> bool) -> Option<Self> {
-        let mut rows = rows(text);
-        let header = rows.find(is_header)?;
-        let rows = rows.collect();
-        Some(Sheet { header, rows })
+    /// Takes the first row that `is_header` accepts as the header and leaves out
+    /// what is above it. `None` if there is no header.
+    pub fn read(rows: &[Row<'a>], is_header: impl Fn(&Row) -> bool) -> Option<Self> {
+        let place = rows.iter().position(is_header)?;
+        Some(Sheet {
+            header: rows[place].clone(),
+            rows: rows[place + 1..].to_vec(),
+        })
     }
 
     /// For a table copied from a web page, which can have each name of the header
     /// on a line of its own: takes the names from the lines above the first row of
     /// numbers. They can be out of step with the columns, so check them.
-    pub fn below_names(text: &'a str) -> Option<Self> {
-        let mut above: Vec<Row> = rows(text).collect();
+    pub fn below_names(rows: &[Row<'a>]) -> Option<Self> {
         let numbers = |row: &Row| row.cells.iter().filter(|c| number(c).is_some()).count();
-        let first = above.iter().position(|row| numbers(row) > 2)?;
-        let rows = above.split_off(first);
+        let (above, rows) = rows.split_at(rows.iter().position(|row| numbers(row) > 2)?);
         let line = above.last()?.line;
-        let mut names: Vec<&str> = above.into_iter().flat_map(|row| row.cells).collect();
+        let mut names: Vec<&str> = above.iter().flat_map(|row| row.cells.clone()).collect();
         let cells = names.split_off(names.len().checked_sub(rows[0].cells.len())?);
-        let header = Row { line, cells };
-        Some(Sheet { header, rows })
+        Some(Sheet {
+            header: Row { line, cells },
+            rows: rows.to_vec(),
+        })
     }
 
     /// Reads a file that has exactly these columns, in any order.
@@ -73,7 +73,7 @@ impl<'a> Sheet<'a> {
         text: &'a str,
         names: [&'a str; N],
     ) -> Result<(Self, [Column<'a>; N])> {
-        let Some(sheet) = Self::read(text, |_| true) else {
+        let Some(sheet) = Self::read(&rows(text), |_| true) else {
             return Err(ParseError {
                 line: 1,
                 message: "the file is empty".into(),
@@ -97,7 +97,8 @@ impl<'a> Sheet<'a> {
     }
 }
 
-fn rows(text: &str) -> impl Iterator<Item = Row<'_>> {
+/// The lines of the text, without blank ones and those starting with `#`.
+pub(crate) fn rows(text: &str) -> Vec<Row<'_>> {
     text.trim_start_matches('\u{feff}')
         .lines()
         .enumerate()
@@ -106,6 +107,7 @@ fn rows(text: &str) -> impl Iterator<Item = Row<'_>> {
             line: place + 1,
             cells: cells(text),
         })
+        .collect()
 }
 
 /// Splits a line at its tabs, which a table copied from a web page has, or else
@@ -143,7 +145,25 @@ fn number(text: &str) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
+/// Years, which can also be written as days, such as `90d` or `90 days`.
+fn years(text: &str) -> Option<f64> {
+    let mut units = ["d", "day", "days"].iter();
+    match units.find_map(|unit| text.strip_suffix(unit)) {
+        Some(days) => number(days.trim()).map(|days| days / 365.0),
+        None => number(text),
+    }
+}
+
 impl<'a> Row<'a> {
+    /// The time in a line such as `Expiry 30d`, which stands above a table that
+    /// does not say when its options expire.
+    pub fn heading(&self) -> Option<f64> {
+        let text = self.cells.join(" ").to_lowercase();
+        let time = text.strip_prefix("expiry")?;
+        let time = time.trim_matches(|c: char| c == ':' || c.is_whitespace());
+        years(time).filter(|&years| years > 0.0 && years <= 100.0)
+    }
+
     /// The columns, if this row is the header.
     pub fn columns(&self) -> impl Iterator<Item = Column<'a>> + '_ {
         let numbered = self.cells.iter().enumerate();
@@ -190,14 +210,10 @@ impl<'a> Row<'a> {
         }
     }
 
-    /// Years left, which can also be written as days, such as `90d`.
+    /// The time left.
     pub fn expiry(&self, column: Column) -> Result<f64> {
         let (name, text) = (column.name, self.text(column));
-        let years = match text.strip_suffix('d') {
-            Some(days) => number(days.trim()).map(|days| days / 365.0),
-            None => number(text),
-        };
-        match years {
+        match years(text) {
             // A date written as one number, for example.
             Some(years) if years > 100.0 => self.fail(format!(
                 "{name} `{text}` means over 100 years. Write the time left in years or days (90d)"

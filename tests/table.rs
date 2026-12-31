@@ -1,7 +1,7 @@
 //! Reading option prices from lists and from the tables of exchanges. All prices
 //! are made up.
 
-use options_pricer::table::{has_expiries, read, Source, Table};
+use options_pricer::table::{has_expiries, read, read_all, Source, Table};
 use options_pricer::OptionKind::Put;
 
 const MONTH: f64 = 30.0 / 365.0;
@@ -134,6 +134,56 @@ Total,6.1,17.4
     }
 }
 
+/// Exchanges have one table for each expiry.
+#[test]
+fn several_tables_are_read_as_one() {
+    let near = "call,strike,put\n12.1,90,1.5\n5.3,100,4.6\nTotal,,\n";
+    let far = "# later\nput\tstrike price\tcall\n2.5\t90\t13.2\n5.9\t100\t6.8\n";
+    let days = |d: f64| Some(d / 365.0);
+    let both = read_all(&[(near, days(30.0)), (far, days(58.0))]).unwrap();
+    let [first, second] = [(near, 30.0), (far, 58.0)].map(|(t, d)| read(t, days(d)).unwrap());
+    assert_eq!(both.quotes, [first.quotes, second.quotes].concat());
+    assert_eq!((both.source, both.unpriced), (Source::Price, 0));
+
+    // In one text, a line above each table says when its options expire.
+    for (one, other) in [
+        ("Expiry 30d", "Expiry 58d"),
+        ("expiry,30 days,,", "EXPIRY: 58 Days"),
+        ("Expiry\t30 d", "\"Expiry\",\"58d\""),
+    ] {
+        let text = format!("# Two tables\n{one}\n{near}\n{other}\n{far}");
+        assert_eq!(has_expiries(&text), Ok(true), "{text}");
+        assert_eq!(read(&text, None).unwrap(), both, "{text}");
+    }
+    // The one on top can do without, if someone else says it.
+    let text = format!("Prices of today\n{near}\nExpiry 58d\n{far}");
+    assert_eq!(has_expiries(&text), Ok(false));
+    assert_eq!(read(&text, days(30.0)).unwrap(), both);
+    // A list says it for each option.
+    let list = "type,strike,expiry,price\ncall,90,30d,12.1\nput,90,30d,1.5\n\
+                call,100,30d,5.3\nput,100,30d,4.6\n";
+    let text = format!("{list}\nExpiry 58d\n{far}");
+    assert_eq!(has_expiries(&text), Ok(true));
+    assert_eq!(read(&text, None).unwrap(), both);
+    // Other lines above a table do not count, and neither does a column.
+    for line in ["Expiry date", "Expiry 28-Jan-2027", "Expiry 0d", "Expiry"] {
+        let text = format!("{line}\n{near}");
+        assert_eq!(has_expiries(&text), Ok(false), "{line}");
+        assert_eq!(read(&text, days(30.0)).unwrap().quotes.len(), 4, "{line}");
+    }
+}
+
+/// Where the prices come from is decided for all tables together.
+#[test]
+fn tables_share_one_source() {
+    let busy = "bid,ask,ltp,strike,bid,ask,ltp\n1,2,1.4,90,3,4,3.3\n1,3,2,100,4,5,4.4\n";
+    let quiet = "bid,ask,ltp,strike,bid,ask,ltp\n-,-,9,90,7,8,7.9\n-,-,8,100,-,-,6\n";
+    let both = read_all(&[(busy, Some(0.1)), (quiet, Some(0.2))]).unwrap();
+    assert_eq!((both.source, both.unpriced), (Source::BidAsk, 3));
+    let alone = read(quiet, Some(0.2)).unwrap();
+    assert_eq!((alone.source, alone.unpriced), (Source::LastTrade, 0));
+}
+
 /// After trading hours there are few buyers and sellers left.
 #[test]
 fn last_trades_step_in_for_missing_bids() {
@@ -172,6 +222,38 @@ fn mistakes_are_explained() {
         assert!(error.message.contains(expected), "{error} for {text:?}");
         assert_eq!(error.line, line, "{error} for {text:?}");
     }
+    // The same with several tables. Each `@` stands for one.
+    let table = "call,strike,put\n1,2,3\n";
+    for (text, expiry, line, expected) in [
+        ("Expiry 30d\n@Expiry 58d\n", None, 4, "no table below"),
+        ("Expiry 30d\n\nExpiry 58d\n@", None, 1, "no table below"),
+        ("Expiry 30d\n1,2,3\n", None, 1, "there is no header"),
+        ("Expiry 30d\n@", Some(0.1), 2, "the line above already says"),
+        ("@Expiry 58d\n@", None, 1, "does not say when"),
+        ("Expiry 58d\n@\nExpiry 58d\n@", None, 5, "another table"),
+        ("@Expiry 73d\n@", Some(0.2), 3, "another table"),
+        ("@@", Some(0.1), 4, "such as `Expiry 30d` above"),
+        (
+            "Expiry 5d\ntype,strike,expiry,price\n",
+            None,
+            2,
+            "already says",
+        ),
+        (
+            "Expiry 30d\n@Expiry 58d\nput\n@4,x5,6",
+            None,
+            8,
+            "strike `x5`",
+        ),
+    ] {
+        let error = read(&text.replace('@', table), expiry).unwrap_err();
+        assert!(error.message.contains(expected), "{error} for {text:?}");
+        assert_eq!(error.line, line, "{error} for {text:?}");
+    }
+    let (place, error) = read_all(&[(table, Some(0.1)), (table, Some(0.1))]).unwrap_err();
+    assert!(error.message.contains("another table"), "{error}");
+    assert_eq!((place, error.line), (1, 1));
+
     let list = |row: &str| read(&format!("type,strike,expiry,price\n\n{row}\n"), None);
     for (row, expected) in [
         ("call,100,1", "expected 4 fields, found 3"),

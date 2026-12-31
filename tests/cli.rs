@@ -123,7 +123,7 @@ fn rates_are_read_from_the_quotes() {
         }
     }
     let out = ok("surface --file data/sample_chain.csv");
-    assert!(out.starts_with(&format!("{read}spot 99.99, rate 4.00%")));
+    assert!(out.starts_with(&format!("{read}spot 100.00, rate 4.00%")));
 
     // An expiry with three strikes does not stop the others.
     let sample = std::fs::read_to_string("data/sample_chain.csv").unwrap();
@@ -206,11 +206,11 @@ fn an_exchange_table_needs_only_its_expiry() {
 
     let out = ok(&format!("smile {file} --expiry 30d"));
     assert!(out.contains("One expiry alone says little"), "{out}");
-    fails(&format!("surface {file}"), "Add the time left");
+    fails(&format!("surface {file}"), "--expiry must say when");
     fails(&format!("surface {file} --expiry -30d"), "above zero");
     fails(
         "surface --file data/sample_chain.csv --spot 100 --expiry 30d",
-        "already says when each option expires",
+        "data/sample_chain.csv already says when its options expire",
     );
     // After trading hours only the last trades are left.
     let table = std::fs::read_to_string("data/sample_table.csv").unwrap();
@@ -226,9 +226,58 @@ fn an_exchange_table_needs_only_its_expiry() {
 }
 
 #[test]
+fn several_tables_are_read_together() {
+    let tables = ["data/sample_table.csv", "data/sample_table_later.csv"];
+    let files = format!("--file {}", tables.join(","));
+    let both = ok(&format!("surface {files} --expiry 30d,58d"));
+    for expected in [
+        "Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.",
+        "\n  0.082      41   24117.41 ",
+        "\n  0.159      27   24216.14 ",
+        "The call 25000 for expiry 0.159 looks old or wrong: 104.925 means",
+        "No static arbitrage",
+    ] {
+        assert!(both.contains(expected), "no `{expected}` in {both}");
+    }
+    assert_eq!(both.matches("looks old or wrong").count(), 3, "{both}");
+
+    // The index is at 24012.35. One expiry cannot tell it from its dividends.
+    let spot = |out: &str| -> f64 {
+        let (_, after) = out.split_once("spot ").unwrap();
+        after.split_once(',').unwrap().0.parse().unwrap()
+    };
+    let one = ok(&format!("surface --file {} --expiry 30d", tables[0]));
+    let [one, two] = [&one, &both].map(|out| (spot(out) - 24012.35).abs());
+    assert!(one > 4.0 && two < 2.0, "{one} {two}");
+
+    // They can also be in one file, below a line for each expiry.
+    let [near, later] = tables.map(|path| std::fs::read_to_string(path).unwrap());
+    let one = temporary("both,in-one.csv", &format!("{near}\nExpiry 58d\n{later}"));
+    assert_eq!(ok(&format!("surface --file {one} --expiry 30d")), both);
+    std::fs::remove_file(one).unwrap();
+
+    let missing = "--expiry must say when the options in data/sample_table.csv and \
+                   data/sample_table_later.csv expire, in this order";
+    for (expiries, message) in [
+        ("", missing),
+        ("--expiry 30d", missing),
+        ("--expiry 30d,58d,90d", missing),
+        ("--expiry 30d,soon", "`soon` is not a number"),
+        ("--expiry 30d,-58d", "above zero"),
+        (
+            "--expiry 30d,30d",
+            "data/sample_table_later.csv: line 1: another table",
+        ),
+    ] {
+        fails(&format!("surface {files} {expiries}"), message);
+    }
+    fails(&format!("surface {files},none.csv"), "none.csv: ");
+}
+
+#[test]
 fn quotes_tell_how_likely_each_final_price_is() {
     let list = ok("chances --file data/sample_chain.csv --levels 90,110");
-    let levels = "\n  0.250     100.75      86.69      94.58     102.01     108.09     112.80\n";
+    let levels = "\n  0.250     100.75      86.68      94.58     102.02     108.10     112.80\n";
     assert!(list.contains(levels), "{list}");
     assert!(list.contains("\n  1.000      24.7%      60.0%\n"), "{list}");
     assert!(list.contains("It is not a forecast."), "{list}");

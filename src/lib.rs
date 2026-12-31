@@ -48,4 +48,4 @@ mod types;
 pub use black_scholes::Greeks;
 pub use heston::HestonParams;
 pub use monte_carlo::{McConfig, McResult};
-pub use types::{Market, OptionKind, PricingError, Result, Style, Vanilla};
+pub use types::{ForwardCurve, Market, OptionKind, PricingError, Result, Style, Vanilla};
