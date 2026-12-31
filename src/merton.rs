@@ -26,7 +26,7 @@ use crate::types::{
 /// let jumps = Jumps { per_year: 0.5, mean: -0.10, spread: 0.08 };
 /// assert!(jumps.validate().is_ok());
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Jumps {
     /// How many there are in a year on average, λ.
     pub per_year: f64,

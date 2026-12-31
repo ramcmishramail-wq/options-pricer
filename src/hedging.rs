@@ -1,12 +1,13 @@
 //! What a delta hedge really earns when it is not adjusted continuously.
 //!
 //! Black-Scholes assumes the hedge is rebalanced at every instant, for free,
-//! and that the volatility is known. This module sells one option, hedges it at
-//! a fixed number of dates with trading costs, and lets the market move with a
-//! volatility and a drift of its own.
+//! that the volatility is known, and that the price never jumps. This module sells
+//! one option, hedges it at a fixed number of dates with trading costs, and lets the
+//! market move with a volatility, a drift and jumps of its own.
 
 use crate::black_scholes::{greeks, price_unchecked};
 use crate::math::norm_cdf;
+use crate::merton::Jumps;
 use crate::monte_carlo::{run_batches, McConfig};
 use crate::types::{at_least, finite, non_negative, positive, Market, Result, Vanilla};
 
@@ -17,10 +18,13 @@ pub struct HedgePlan {
     /// Number of times the hedge is set, counting the first trade. Spread
     /// evenly over the option's life.
     pub rebalances: usize,
-    /// Volatility the market really has.
+    /// Volatility the market really has, apart from jumps.
     pub realised_vol: f64,
-    /// Annual growth rate the spot really has, before dividends.
+    /// Annual growth rate the spot really has, before dividends. It includes what
+    /// the jumps add on average.
     pub drift: f64,
+    /// Sudden moves the spot really makes. A hedge cannot follow those.
+    pub jumps: Jumps,
     /// Cost of trading, as a fraction of the value traded (0.001 is 0.1%).
     pub cost: f64,
 }
@@ -72,12 +76,16 @@ pub fn simulate(
     at_least("rebalances", plan.rebalances, 1, "at least 1")?;
     positive("realised volatility", plan.realised_vol)?;
     finite("drift", plan.drift)?;
+    plan.jumps.validate()?;
     non_negative("cost", plan.cost)?;
 
     let n = plan.rebalances;
     let dt = o.expiry / n as f64;
     let premium = price_unchecked(m, o);
-    let step_drift = (plan.drift - m.dividend - 0.5 * plan.realised_vol * plan.realised_vol) * dt;
+    let jumps = plan.jumps;
+    let expected = jumps.per_year * dt;
+    let step_drift = (plan.drift - m.dividend - 0.5 * plan.realised_vol * plan.realised_vol) * dt
+        - expected * jumps.mean;
     let step_sd = plan.realised_vol * dt.sqrt();
     let interest = (m.rate * dt).exp();
     let dividend = (m.dividend * dt).exp_m1();
@@ -105,6 +113,10 @@ pub fn simulate(
             let mut cash = premium - held * spot - costs;
             for i in 0..n {
                 moneyness += step_drift + step_sd * rng.normal();
+                let count = rng.poisson(expected);
+                if count > 0 {
+                    moneyness += jumps.sum(count, rng.normal());
+                }
                 spot = o.strike * moneyness.exp();
                 cash = cash * interest + held * spot * dividend;
                 costs *= interest;

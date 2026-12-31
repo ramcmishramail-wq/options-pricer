@@ -320,8 +320,10 @@ test("calls and puts give the rates away", async () => {
   pricer.write_text(sample);
   pricer.open_chain(0);
   close(pricer.chain_spot()[0], 100, 0.02, "spot");
-  const [first, pairs, , rate, dividend, error, ...expiries] = pricer.chain_parity(100);
-  assert.deepEqual([first, pairs, expiries.length], [0, 33, 3 * 6]);
+  const [first, pairs, trust, ...others] = pricer.chain_parity(100);
+  assert.deepEqual([first, pairs, others.length], [0, 33, 3 + 3 * 6]);
+  const [rate, dividend, error] = others;
+  close(trust, 1, 1e-4, "trust");
   close(rate, 0.04, 2 * error, "rate");
   close(dividend, 0.01, 2 * error, "dividend yield");
   assert.ok(error < 2e-4);
@@ -460,7 +462,10 @@ test(
       const before = await page.act("quotes", `click('nav [href="#quotes"]')`);
       const inputs = `type("chainRate", 1); type("chainDividend", 1)`;
       const wrong = await page.act("quotes", inputs);
-      assert.match(wrong.text, /disagree by about 7\.\d points.+ rate of 4\.00%/);
+      assert.match(
+        wrong.text,
+        /disagree by about 3\.\d points.+ rate of 4\.00% .+ yield of 1\.01%/,
+      );
       const { headline } = await page.act("quotes", `click("#use-rates")`);
       assert.equal(headline, before.headline);
     });
@@ -492,7 +497,7 @@ test(
     await t.test("the options of all strikes expect one volatility", async () => {
       const near = await page.act("quotes", "");
       assert.match(near.text, /Expected volatility\s+13\.44%\s+For the next 30 days/);
-      assert.match(near.text, /As India VIX does it\s+13\.33%/);
+      assert.match(near.text, /As India VIX does it\s+13\.32%/);
       assert.match(near.text, /On a typical day\s+203\s+0\.8% up or down/);
       assert.match(near.text, /By the last day\s+925\s+3\.9% up or down in all/);
       const { text } = await page.act("quotes", `click("#endExpiry-1")`);

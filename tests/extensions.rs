@@ -6,7 +6,7 @@ use options_pricer::heston;
 use options_pricer::rng::Rng;
 use options_pricer::surface::{Arbitrage, Slice, Surface, Svi};
 use options_pricer::{
-    black_scholes, HestonParams, Market, McConfig, OptionKind, Style, Vanilla, VolQuote,
+    black_scholes, HestonParams, Jumps, Market, McConfig, OptionKind, Style, Vanilla, VolQuote,
 };
 
 fn close(got: f64, want: f64, tol: f64, what: &str) {
@@ -357,6 +357,7 @@ fn hedging_error_follows_the_square_root_rule() {
             rebalances,
             realised_vol: 0.2,
             drift: 0.03,
+            jumps: Jumps::NONE,
             cost: 0.0,
         };
         let r = simulate(&m, &o, &plan, &config).unwrap();
@@ -379,6 +380,7 @@ fn hedging_with_the_wrong_volatility_and_costs() {
         rebalances: 126,
         realised_vol: 0.2,
         drift: 0.03,
+        jumps: Jumps::NONE,
         cost: 0.0,
     };
     // Sold at 25%, realised 20%: under a risk-neutral drift the average gain is

@@ -224,6 +224,9 @@ export function showRates(entered) {
     (Number.isFinite(parity.error)
       ? `, give or take ${decimals(100 * parity.error, 2)} points.`
       : ".") +
+    (parity.trust < 0.8
+      ? " With so little time left they hardly tell the rate, so this leans towards what rates usually are."
+      : "") +
     (guess
       ? " Dividends would show with the share price or a second expiry. Until then they count as 0."
       : "") +

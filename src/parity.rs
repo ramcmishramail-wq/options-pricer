@@ -22,14 +22,24 @@ use crate::types::{
     invalid, non_negative, positive, ForwardCurve, Market, OptionKind, Result, Vanilla,
 };
 
+/// What interest rates usually are, give or take 3%. Quotes with enough time left say
+/// so much more that this makes no difference. In the last days, a few rounded prices
+/// would fit any rate, and this keeps the answer sensible.
+pub const USUAL_RATE: f64 = 0.04;
+const USUAL_SPREAD: f64 = 0.03;
+
 /// What a chain of quotes says about interest and dividends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parity {
     /// The one rate that suits all expiries best: their average, weighted by
-    /// how well the strikes of each pin it down.
+    /// how well the strikes of each pin it down. Where they leave it open, as in the
+    /// last days before the expiry, it stays near [`USUAL_RATE`].
     pub rate: f64,
     /// The dividend yield that suits all expiries best.
     pub dividend: f64,
+    /// How far the quotes decide these rates, from 0 to 1. The rest comes from
+    /// [`USUAL_RATE`].
+    pub trust: f64,
     /// Standard error of `rate`, or `None` with no more than two pairs in every
     /// expiry. It covers noise in the prices, not true differences between the
     /// expiries.
@@ -126,11 +136,21 @@ impl Parity {
         // pair beyond the first two of an expiry helps to measure it.
         let spare = |e: &Forward| e.kept().count() as f64 - 2.0;
         let squares = |e: &Forward| e.error.map_or(0.0, |s| spare(e) * s * s * e.weight());
-        let variance = sum(&squares) / sum(&spare);
+        let measured = sum(&spare) > 0.0;
+        let variance = match measured {
+            true => sum(&squares) / sum(&spare),
+            false => rounding(tick),
+        } / total;
+
+        let average = sum(&|e| e.weight() * e.rate) / total;
+        let trust = USUAL_SPREAD.powi(2) / (USUAL_SPREAD.powi(2) + variance);
+        let rate = USUAL_RATE + trust * (average - USUAL_RATE);
         Ok(Parity {
-            rate: sum(&|e| e.weight() * e.rate) / total,
-            dividend: sum(&|e| e.weight() * e.dividend) / total,
-            error: (sum(&spare) > 0.0).then_some((variance / total).sqrt()),
+            rate,
+            // The forward prices are certain, so the dividends move with the rate.
+            dividend: sum(&|e| e.weight() * e.dividend) / total + rate - average,
+            trust,
+            error: measured.then_some((trust * variance).sqrt()),
             expiries,
             spot,
         })
@@ -154,7 +174,8 @@ impl Parity {
     }
 }
 
-/// The spot that a chain of quotes points to, for when it is not known.
+/// The spot that a chain of quotes points to, for when it is not known. It gets more
+/// exact if the interest rate or the dividend yield are.
 ///
 /// The value today of the forward price is the spot less the dividends that are
 /// paid before the expiry. Over several expiries this points back to the spot.
@@ -171,13 +192,13 @@ impl Parity {
 ///         quotes.push(Quote { option, price, error: 0.0 });
 ///     }
 /// }
-/// let one = parity::spot(&quotes[..4])?;
+/// let one = parity::spot(&quotes[..4], None, None)?;
 /// assert!((one - 100.0 * f64::exp(-0.01 * 0.5)).abs() < 1e-9);
-/// let both = parity::spot(&quotes)?;
+/// let both = parity::spot(&quotes, None, None)?;
 /// assert!((both - 100.0).abs() < 0.05);
 /// # Ok::<(), options_pricer::PricingError>(())
 /// ```
-pub fn spot(quotes: &[Quote]) -> Result<f64> {
+pub fn spot(quotes: &[Quote], rate: Option<f64>, dividend: Option<f64>) -> Result<f64> {
     // To weigh the prices it is enough to know the spot roughly.
     let strikes: Vec<f64> = quotes.iter().map(|q| q.option.strike).collect();
     let about = if strikes.is_empty() {
@@ -198,11 +219,17 @@ pub fn spot(quotes: &[Quote]) -> Result<f64> {
         let drift = (0.01 * (e.expiry - middle)).powi(2);
         let open = e.error.map_or(f64::INFINITY, |error| error.powi(2));
         let own = drift / (drift + open).max(f64::MIN_POSITIVE);
-        let rate = found.rate + own * (e.rate - found.rate);
+        let (rate, doubt) = match rate {
+            Some(known) => (known, 0.0),
+            None => (
+                found.rate + own * (e.rate - found.rate),
+                drift * (1.0 - own),
+            ),
+        };
         // However exact the prices are, dividends come in lumps, and the share
         // moves while someone saves one table after the other.
         let error = e.price_error().map_or(1e-3, |error| error / e.price);
-        let yearly = 0.002_f64.powi(2) + drift * (1.0 - own);
+        let yearly = 0.002_f64.powi(2) + doubt;
         let variance = error.powi(2) + 0.0002_f64.powi(2) + yearly * e.expiry.powi(2);
         (e.expiry, e.price.ln() - rate * e.expiry, 1.0 / variance)
     });
@@ -215,8 +242,8 @@ pub fn spot(quotes: &[Quote]) -> Result<f64> {
     // The value falls with the time to expiry, and the slope is the dividend yield.
     // Without any other sign, that is seldom beyond 3%.
     let spread = sum(&|p| (p.0 - time).powi(2)) + 0.03_f64.powi(-2);
-    let dividend = -sum(&|p| (p.0 - time) * (p.1 - value)) / spread;
-    Ok((value + dividend * time).exp())
+    let slope = sum(&|p| (p.0 - time) * (p.1 - value)) / spread;
+    Ok((value + dividend.unwrap_or(-slope) * time).exp())
 }
 
 impl Forward {
@@ -252,8 +279,7 @@ impl Forward {
 
         let gap = |p: &Point| p.difference - discount * (price - p.strike);
         let squares = sum(&|p| gap(p).powi(2));
-        // Two prices rounded to a step have at least this variance together.
-        let variance = (squares / (kept.len() as f64 - 2.0)).max(tick * tick / 6.0);
+        let variance = (squares / (kept.len() as f64 - 2.0)).max(rounding(tick));
         let error = (variance / spread).sqrt() / (discount * expiry);
         let rate = -discount.ln() / expiry;
         Ok(Forward {
@@ -345,6 +371,11 @@ pub(crate) fn disputed(spot: f64, quotes: &[Quote], expiry: f64) -> Vec<f64> {
         .filter(|&(_, suspect)| suspect)
         .map(|s| s.0)
         .collect()
+}
+
+/// The least variance that two prices rounded to a step have together.
+fn rounding(tick: f64) -> f64 {
+    tick * tick / 6.0
 }
 
 /// Rounding alone moves a pair by a step or two, and a ten-thousandth of the

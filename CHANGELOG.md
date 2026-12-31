@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Models whose price can jump: Merton's, in the `merton` module, and Bates', which adds jumps to Heston's, in `bates`. Prices, volatilities, simulation and fits to quotes for both, and Greeks and the chances of final prices for Merton's.
+- On the command line, `merton` and `bates` price an option, `fit` says how well each model explains a file of quotes and with which parameters, and `smile` shows all of them beside each quote.
+- `optpricer hedge` and `HedgePlan` can let the price jump, which no trading in between can make up for.
+- The interest rate and the spot that come from options with a few days left are far better, as the rates now lean on what they usually are where the prices leave them open. With two days left and an index at 24,000, the spot is typically right to 3 points instead of 45. A rate that is known helps too: `parity::spot` takes it.
+- `data/sample_weekly.csv` is a made-up table of an index whose options expire within a week.
 - Fits to quotes are twice as fast. Where the quotes leave a parameter open, such as the long-run variance when there is one expiry, it now stays near a usual value.
 - `VolQuote` and `Calibration` have moved from the `heston` module to the root of the library, as all three models share them.
 - The page's script and the command-line tool are split into smaller files. Both do the same as before.

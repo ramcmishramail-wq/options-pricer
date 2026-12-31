@@ -133,9 +133,12 @@ fn the_spot_can_be_read_from_the_quotes_too() {
     // One expiry cannot tell the dividends, so the spot is less by them.
     let one = chain(250.0, 0.04, 0.03, 0.5, &[230.0, 250.0, 270.0]);
     let expected = 250.0 * (-0.03_f64 * 0.5).exp();
-    let found = parity::spot(&one).unwrap();
+    let found = parity::spot(&one, None, None).unwrap();
     assert!((found - expected).abs() < 1e-9, "{found}");
     assert!(Parity::fit(found, &one).unwrap().dividend.abs() < 1e-9);
+    // Someone who knows them can.
+    let known = parity::spot(&one, None, Some(0.03)).unwrap();
+    assert!((known - 250.0).abs() < 1e-9, "{known}");
 
     // Several can, with prices rounded to 0.05 and rates that change with time.
     let mut quotes = Vec::new();
@@ -146,7 +149,7 @@ fn the_spot_can_be_read_from_the_quotes_too() {
     for q in &mut quotes {
         q.price = (20.0 * q.price).round() / 20.0;
     }
-    let found = parity::spot(&quotes).unwrap();
+    let found = parity::spot(&quotes, None, None).unwrap();
     assert!((found - 250.0).abs() < 0.05, "{found}");
     // The forward prices do not depend on the spot.
     let known = Parity::fit(250.0, &quotes).unwrap();
@@ -154,8 +157,40 @@ fn the_spot_can_be_read_from_the_quotes_too() {
     for (a, b) in known.expiries.iter().zip(&guessed.expiries) {
         assert!((a.price - b.price).abs() < 1e-4, "{a:?} {b:?}");
     }
-    assert!(parity::spot(&[]).is_err());
-    assert!(parity::spot(&one[..2]).is_err());
+    assert!(parity::spot(&[], None, None).is_err());
+    assert!(parity::spot(&one[..2], None, None).is_err());
+}
+
+/// With a week left, a point more or less of interest moves a call against a put by
+/// a fiftieth of a percent of the strike. Prices rounded to 0.05 hide that.
+#[test]
+fn a_few_days_say_little_about_the_interest_rate() {
+    let mut rng = Rng::new(5);
+    let strikes = STRIKES.map(|k| 240.0 * k);
+    let (mut rate, mut spot, mut known) = (0.0, 0.0, 0.0);
+    let trials = 200;
+    for _ in 0..trials {
+        let mut quotes = chain(24_000.0, 0.065, 0.0, 7.0 / 365.0, &strikes);
+        for q in &mut quotes {
+            // The middle of bid and ask, for buyers and sellers 30 points apart.
+            q.price = (20.0 * (q.price + 4.0 * rng.normal()).max(0.0)).round() / 20.0;
+            q.error = 15.0;
+        }
+        let read = parity::spot(&quotes, None, None).unwrap();
+        let found = Parity::fit(read, &quotes).unwrap();
+        let alone = &found.expiries[0];
+        // The error includes what is known about interest rates in general.
+        assert!(found.error.unwrap() < alone.error.unwrap().min(0.03));
+        assert!(found.trust > 0.2 && found.trust < 0.95, "{found:?}");
+        assert!(found.dividend.abs() < 1e-9, "{found:?}");
+        rate += (found.rate - 0.065).powi(2);
+        spot += (read - 24_000.0).powi(2);
+        known += (parity::spot(&quotes, Some(0.065), None).unwrap() - 24_000.0).powi(2);
+    }
+    let [rate, spot, known] = [rate, spot, known].map(|sum: f64| (sum / f64::from(trials)).sqrt());
+    assert!(rate < 0.02, "{rate}");
+    assert!(spot < 10.0, "{spot}");
+    assert!(known < 2.5, "{known}");
 }
 
 /// Dividends come in lumps, so no straight line leads back from the forward prices
@@ -172,10 +207,10 @@ fn lumps_of_dividends_move_the_spot_little() {
     for q in &mut quotes {
         q.price = (20.0 * q.price).round() / 20.0;
     }
-    let found = parity::spot(&quotes).unwrap();
+    let found = parity::spot(&quotes, None, None).unwrap();
     assert!((found - 24_000.0).abs() < 15.0, "{found}");
     // On its own, the last date would say 144 points less.
-    let last = parity::spot(&quotes[54..]).unwrap();
+    let last = parity::spot(&quotes[54..], None, None).unwrap();
     assert!((found - last - 144.0).abs() < 15.0, "{last}");
 }
 

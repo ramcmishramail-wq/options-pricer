@@ -5,10 +5,11 @@ use crate::quotes::Chain;
 use crate::text::{in_days, percent, say, typed};
 use crate::CliResult;
 use options_pricer::chain::{self, Verdict};
-use options_pricer::heston;
 use options_pricer::surface::Arbitrage;
-use options_pricer::VolQuote;
-use options_pricer::{vol_index, Vanilla};
+use options_pricer::{
+    bates, heston, merton, vol_index, BatesParams, ForwardCurve, HestonParams, Jumps, Market,
+    MertonParams, Result, Vanilla, VolQuote,
+};
 use std::fmt::Write as _;
 
 pub fn surface(a: Args) -> CliResult<String> {
@@ -133,6 +134,89 @@ pub fn surface(a: Args) -> CliResult<String> {
     Ok(out)
 }
 
+/// The parameters of a fitted model.
+enum Model {
+    Heston(HestonParams),
+    Merton(MertonParams),
+    Bates(BatesParams),
+}
+
+impl Model {
+    /// The volatility that it gives an option.
+    fn vol(&self, market: &Market, option: &Vanilla) -> Result<f64> {
+        match self {
+            Model::Heston(p) => heston::smile_vol(market, p, option),
+            Model::Merton(p) => merton::smile_vol(market, p, option),
+            Model::Bates(p) => bates::smile_vol(market, p, option),
+        }
+    }
+
+    /// The parameters as options of the model's own command, in one or two lines.
+    fn options(&self) -> Vec<String> {
+        let moving = |p: &HestonParams| {
+            format!(
+                "--v0 {:.5} --kappa {:.3} --theta {:.5} --xi {:.3} --rho {:.3}",
+                p.v0, p.kappa, p.theta, p.xi, p.rho
+            )
+        };
+        let jumping = |j: &Jumps| {
+            format!(
+                "--jumps {:.3} --jump-mean {} --jump-spread {}",
+                j.per_year,
+                percent(j.mean, 2),
+                percent(j.spread, 2)
+            )
+        };
+        match self {
+            Model::Heston(p) => vec![moving(p)],
+            Model::Merton(p) => {
+                vec![format!("--vol {} {}", percent(p.vol, 2), jumping(&p.jumps))]
+            }
+            Model::Bates(p) => vec![moving(&p.heston), jumping(&p.jumps)],
+        }
+    }
+}
+
+/// Every model with its typical error in volatility, or why it could not be fitted.
+type Models = [(&'static str, Result<(f64, Model)>); 3];
+
+fn fit_models(market: &ForwardCurve, quotes: &[VolQuote]) -> Models {
+    let heston = heston::calibrate(market, quotes);
+    let merton = merton::calibrate(market, quotes);
+    let bates = bates::calibrate(market, quotes);
+    [
+        ("heston", heston.map(|f| (f.rmse, Model::Heston(f.params)))),
+        ("merton", merton.map(|f| (f.rmse, Model::Merton(f.params)))),
+        ("bates", bates.map(|f| (f.rmse, Model::Bates(f.params)))),
+    ]
+}
+
+fn describe_models(models: &Models, quotes: &[VolQuote]) -> String {
+    let mut out = format!("{:<9}{:>7}  fitted parameters\n", "model", "error");
+    for (name, model) in models {
+        let _ = match model {
+            Ok((error, model)) => {
+                let options = model.options().join(&format!("\n{:18}", ""));
+                writeln!(out, "{name:<9}{:>7.3}  {options}", 100.0 * error)
+            }
+            Err(e) => writeln!(out, "{name:<9}{:>7}  {e}", "-"),
+        };
+    }
+    out += "The error is the typical distance from the quotes in volatility points.\n";
+    if quotes.iter().all(|q| q.expiry == quotes[0].expiry) {
+        out += "One expiry alone says little about kappa and theta.\n";
+    }
+    out
+}
+
+/// How well each model explains the quotes, and with which parameters.
+pub fn fit(a: Args) -> CliResult<String> {
+    let chain = Chain::read(a)?;
+    let models = fit_models(&chain.market, &chain.used);
+    Ok(chain.note + &describe_models(&models, &chain.used))
+}
+
+/// The same for every quote.
 pub fn smile(a: Args) -> CliResult<String> {
     let Chain {
         market,
@@ -142,59 +226,43 @@ pub fn smile(a: Args) -> CliResult<String> {
         note,
         ..
     } = Chain::read(a)?;
-    let fit = heston::calibrate(&market, &used);
+    let models = fit_models(&market, &used);
 
     let mut out = note;
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "{:<6}{:>9}{:>9}{:>10}{:>10}{:>10}",
-        "type", "strike", "expiry", "price", "vol", "Heston"
+        "{:<6}{:>9}{:>9}{:>10}{:>10}",
+        "type", "strike", "expiry", "price", "vol"
     );
+    for (name, _) in &models {
+        let _ = write!(out, "{name:>9}");
+    }
+    out.push('\n');
     for (q, verdict) in quotes.iter().zip(&verdicts) {
+        let vol = verdict.vol().map_or("-".into(), |v| percent(v.vol, 2));
         let _ = write!(
             out,
-            "{:<6}{:>9.2}{:>9.3}{:>10.4}",
+            "{:<6}{:>9.2}{:>9.3}{:>10.4}{vol:>10}",
             kind_name(q),
             q.option.strike,
             q.option.expiry,
             q.price
         );
-        let remark = match verdict {
+        let market = market.at(q.option.expiry);
+        for (_, model) in &models {
+            let fitted = model.as_ref().ok();
+            let vol = fitted.and_then(|(_, model)| model.vol(&market, &q.option).ok());
+            let _ = write!(out, "{:>9}", vol.map_or("-".into(), |v| percent(v, 2)));
+        }
+        out += match verdict {
             Verdict::Used(_) => "",
             Verdict::Odd(_) => "  not used: looks old or wrong",
             Verdict::Spare(_) | Verdict::Vague => "  not used: in the money",
             Verdict::Impossible(_) => "  not used: no volatility explains it",
         };
-        let vol = verdict.vol().map_or("-".into(), |v| percent(v.vol, 2));
-        let model = fit
-            .as_ref()
-            .ok()
-            .and_then(|f| heston::smile_vol(&market.at(q.option.expiry), &f.params, &q.option).ok())
-            .map_or("-".into(), |v| percent(v, 2));
-        let _ = writeln!(out, "{vol:>10}{model:>10}{remark}");
+        out.push('\n');
     }
-    match fit {
-        Ok(f) => {
-            let p = f.params;
-            let _ = writeln!(
-                out,
-                "\nHeston fit: v0 {:.4}, kappa {:.3}, theta {:.4}, xi {:.3}, rho {:.3}",
-                p.v0, p.kappa, p.theta, p.xi, p.rho
-            );
-            let _ = writeln!(
-                out,
-                "Typical error: {:.3} volatility points",
-                100.0 * f.rmse
-            );
-            if used.iter().all(|q| q.expiry == used[0].expiry) {
-                out += "One expiry alone says little about kappa and theta.\n";
-            }
-        }
-        Err(e) => {
-            let _ = writeln!(out, "\nNo Heston fit: {e}");
-        }
-    }
-    Ok(out)
+    Ok(out + "\n" + &describe_models(&models, &used))
 }
 
 pub fn chances(mut a: Args) -> CliResult<String> {

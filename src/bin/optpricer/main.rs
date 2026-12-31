@@ -27,13 +27,17 @@ COMMANDS
   barrier   Knock-in or knock-out       --barrier down-in|down-out|up-in|up-out
                                         --level <spot> [--rebate 0]
   asian     Option on an average price  [--fixings 12] [--average arithmetic|geometric]
-  heston    Stochastic volatility       --v0 --kappa --theta --xi --rho
+  heston    A volatility that moves     --v0 --kappa --theta --xi --rho
+  merton    A price that jumps          --jumps <a year> --jump-mean <change>
+                                        [--jump-spread 0]
+  bates     Both together               the options of heston and of merton
   strategy  Multi-leg position          --name straddle|strangle|bull-call-spread|
                                         butterfly|iron-condor|covered-call
                                         --strikes 80,90,110,120
   hedge     Sell an option and delta-hedge it in discrete steps
                                         [--rebalances 63] [--cost 0.1%]
                                         [--realised-vol <vol>] [--drift <rate>]
+                                        [--jumps --jump-mean --jump-spread]
   book      Value, Greeks and risk of a whole book from a CSV of positions
                                         --file <type,style,strike,expiry,
                                                 quantity,price>
@@ -44,14 +48,15 @@ COMMANDS
   parity    Interest rate, dividend yield and forward prices behind the prices
             of European calls and puts  --file <type,strike,expiry,price>
   surface   Volatility surface from the same file, with arbitrage checks
-  smile     Volatility of each quote in it, with a Heston fit
+  fit       How well Heston, Merton and Bates explain it, and with what parameters
+  smile     The volatility of each quote in it, and of the fitted models
   chances   How likely the quotes make each final share price
                                         [--levels 90,110]
   index     The volatility that all of them expect together, as in India VIX
                                         [--days 30]
   strategy  A position as above, opened at these prices
                                         --name --strikes [--at 58d]
-            These six read --spot, --rate and --dividend from the quotes if
+            These seven read --spot, --rate and --dividend from the quotes if
             they are missing. The file can also be the option table of an
             exchange, with the calls left of the strike and the puts right of it.
             Then say when they expire   --file <table> --expiry 30d
@@ -98,6 +103,8 @@ fn run(raw: &[String]) -> CliResult<String> {
         "barrier" => options::barrier,
         "asian" => options::asian,
         "heston" => options::heston,
+        "merton" => options::merton,
+        "bates" => options::bates,
         "strategy" => strategies::strategy,
         "hedge" => options::hedge,
         "book" => book::book,
@@ -105,6 +112,7 @@ fn run(raw: &[String]) -> CliResult<String> {
         "parity" => quotes::parity,
         "surface" => surface::surface,
         "smile" => surface::smile,
+        "fit" => surface::fit,
         "chances" => surface::chances,
         "index" => surface::index,
         other => return Err(format!("unknown command `{other}`; try `optpricer help`")),

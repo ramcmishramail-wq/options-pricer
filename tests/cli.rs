@@ -91,11 +91,95 @@ fn sample_surface_has_no_arbitrage() {
     assert!(out.contains("No static arbitrage"), "{out}");
 }
 
+/// The typical error of each model, by the last lines of `fit` and `smile`.
+fn errors(out: &str) -> [f64; 3] {
+    ["heston", "merton", "bates"].map(|model| {
+        let line = out.lines().rfind(|line| line.starts_with(model)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    })
+}
+
 #[test]
-fn sample_chain_is_fitted() {
-    let out = ok("smile --file data/sample_chain.csv --spot 100");
-    assert!(out.contains("Heston fit"), "{out}");
+fn models_are_fitted_to_the_samples() {
+    let file = "--file data/sample_chain.csv --spot 100";
+    let out = ok(&format!("smile {file}"));
     assert!(!out.contains("wrong"), "{out}");
+    // These quotes come from a Heston model, so jumps alone do not explain them.
+    let [heston, merton, bates] = errors(&out);
+    assert!(heston < 0.05 && bates < 0.05 && merton > 0.5, "{out}");
+    assert_eq!(errors(&ok(&format!("fit {file}"))), [heston, merton, bates]);
+
+    // Here the price can jump, and moving volatility cannot make up for that.
+    let out = ok("fit --file data/sample_weekly.csv --expiry 7d");
+    let [heston, merton, bates] = errors(&out);
+    assert!(bates < 0.02 && heston > 0.08 && merton > 0.08, "{out}");
+    assert!(out.contains("One expiry alone says little"), "{out}");
+
+    // The parameters are options of the commands about one option.
+    let line = out.lines().find(|line| line.starts_with("merton")).unwrap();
+    let options = &line[line.find("--").unwrap()..];
+    let price = ok(&format!(
+        "merton --type put --spot 52180 --strike 50000 --expiry 7d {options}"
+    ));
+    assert!(price.contains("Black-Scholes volatility    18."), "{price}");
+
+    // A model with more parameters than quotes is left out.
+    let few = "type,strike,expiry,price\ncall,100,30d,2.5\nput,95,30d,0.7\nput,97,30d,1.2\n\
+               put,90,30d,0.2\ncall,105,30d,0.8\ncall,110,30d,0.2\n";
+    let few = temporary("few.csv", few);
+    let out = ok(&format!("smile --file {few} --spot 100 --rate 0"));
+    assert!(
+        out.contains("bates          -  number of quotes is 6"),
+        "{out}"
+    );
+}
+
+#[test]
+fn prices_that_can_jump() {
+    let option = "--type put --spot 100 --strike 95 --expiry 7d";
+    let jumps = "--jumps 1.5 --jump-mean -6% --jump-spread 8%";
+    let merton = ok(&format!("merton {option} --vol 13% {jumps}"));
+    assert!(merton.contains("Price                       0.102811"));
+    assert!(merton.contains("Price without jumps         0.001131"));
+    assert!(merton.contains("Chance of a jump by then    2.84%"));
+    assert!(merton.contains("charm"), "{merton}");
+    let heston = "--v0 0.0169 --kappa 1 --theta 0.0169 --xi 0.001 --rho 0";
+    let bates = ok(&format!("bates {option} {heston} {jumps}"));
+    assert!(
+        bates.contains("Price                       0.1028"),
+        "{bates}"
+    );
+
+    fails(&format!("merton {option} --vol 13%"), "--jumps is required");
+    fails(
+        &format!("merton {option} --vol 13% --jumps 1"),
+        "--jump-mean is required",
+    );
+    fails(
+        &format!("merton {option} --vol 13% --jumps 1 --jump-mean -100%"),
+        "average jump is -1, but it must be above -1",
+    );
+
+    // A hedge follows small moves, but not jumps, however often it is adjusted.
+    let hedge = |more: &str| {
+        let out = ok(&format!(
+            "hedge --vol 20% --spot 100 --strike 100 --expiry 0.25 --paths 4000 {more}"
+        ));
+        let line = out.lines().find(|l| l.starts_with("Standard")).unwrap();
+        let sd = line.split_whitespace().last().unwrap().parse::<f64>();
+        (sd.unwrap(), out)
+    };
+    let jumpy = "--realised-vol 15.7% --jumps 1.5 --jump-mean -6% --jump-spread 8%";
+    let (often, (sd, out)) = (
+        "--rebalances 252",
+        hedge(&format!("{jumpy} --rebalances 252")),
+    );
+    assert!(hedge(often).0 < 0.25 && sd > 1.5, "{out}");
+    assert!(out.contains("the price moves 20.1% a year"), "{out}");
+    fails(
+        "hedge --vol 20% --spot 100 --strike 100 --expiry 0.25 --jump-spread 5%",
+        "--jumps is required",
+    );
 }
 
 #[test]
@@ -135,6 +219,12 @@ fn rates_are_read_from_the_quotes() {
         "The curves follow 22 of the 46 quotes. Another 23 are in the money and say less \
          about volatility.\nExpiry 0.500 has too few usable strikes for a curve of its own.\n";
     assert!(out.contains(expected), "{out}");
+
+    // The last days say little about interest, unlike a month.
+    let out = ok("parity --file data/sample_weekly.csv --expiry 7d");
+    assert!(out.contains("leans towards a usual rate of 4%"), "{out}");
+    let out = ok("parity --file data/sample_table.csv --expiry 30d");
+    assert!(!out.contains("usual"), "{out}");
 
     // An old price, an impossible one, and a list without pairs.
     let old = temporary(
@@ -402,7 +492,7 @@ fn a_position_is_opened_at_the_prices_of_a_table() {
         "strategy --name covered-call --strikes 24600 {tables} --at 58d"
     ));
     assert!(covered.contains("expiry 0.159"), "{covered}");
-    assert_eq!(row(&covered, "+1  underlying"), [24011.17, 24011.17]);
+    assert_eq!(row(&covered, "+1  underlying"), [24011.34, 24011.34]);
 
     // A plain list has no bids and asks.
     let out = ok("strategy --name straddle --strikes 100 --file data/sample_chain.csv --at 0.5");

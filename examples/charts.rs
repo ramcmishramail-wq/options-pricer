@@ -7,7 +7,9 @@
 use options_pricer::american::American;
 use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::tree::{self, TreeKind};
-use options_pricer::{black_scholes, chain, heston, table, Market, McConfig, Style, Vanilla};
+use options_pricer::{
+    black_scholes, chain, heston, table, Jumps, Market, McConfig, Style, Vanilla,
+};
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
@@ -281,6 +283,7 @@ fn hedging_error() -> Result<(), Box<dyn Error>> {
             rebalances,
             realised_vol: m.vol,
             drift: m.rate,
+            jumps: Jumps::NONE,
             cost: 0.0,
         };
         let r = hedging::simulate(&m, &o, &plan, &config)?;

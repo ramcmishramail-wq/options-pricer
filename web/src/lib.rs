@@ -18,8 +18,8 @@ use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::VolQuote;
 use options_pricer::{
-    black_scholes, heston, implied_vol, monte_carlo, vol_index, ForwardCurve, HestonParams, Market,
-    McConfig, OptionKind, PricingError, Style, Vanilla,
+    black_scholes, heston, implied_vol, monte_carlo, vol_index, ForwardCurve, HestonParams, Jumps,
+    Market, McConfig, OptionKind, PricingError, Style, Vanilla,
 };
 use std::cell::RefCell;
 use std::error::Error;
@@ -387,6 +387,7 @@ pub extern "C" fn hedge(
             rebalances: rebalances as usize,
             realised_vol,
             drift: rate,
+            jumps: Jumps::NONE,
             cost,
         };
         let r = hedging::simulate(
@@ -675,23 +676,29 @@ fn with_quotes(calculate: impl FnOnce(&[Quote]) -> Answer<Vec<f64>>) -> i32 {
     reply(|| QUOTES.with(|q| calculate(&q.borrow())))
 }
 
-/// The spot that the calls and puts of the chain point to.
+/// A number from the page, which sends "not a number" (NaN) for what nobody knows.
+fn known(value: f64) -> Option<f64> {
+    (!value.is_nan()).then_some(value)
+}
+
+/// The spot that the calls and puts of the chain point to. Either rate can be unknown.
 #[no_mangle]
-pub extern "C" fn chain_spot() -> i32 {
-    with_quotes(|quotes| Ok(vec![parity::spot(quotes)?]))
+pub extern "C" fn chain_spot(rate: f64, dividend: f64) -> i32 {
+    with_quotes(|quotes| Ok(vec![parity::spot(quotes, known(rate), known(dividend))?]))
 }
 
 /// Rates and forward prices behind the calls and puts of the chain. Each row
 /// holds an expiry, the number of strikes quoted both ways, the forward price,
 /// the interest rate, the dividend yield and the standard error of the rate,
-/// which is not a number (NaN) if unknown. The first row, with expiry 0 and no
-/// forward price, is for all expiries together.
+/// which is not a number (NaN) if unknown. The first row, with expiry 0, is for all
+/// expiries together. In place of a forward price it says how far the quotes decide
+/// the rates, from 0 to 1.
 #[no_mangle]
 pub extern "C" fn chain_parity(spot: f64) -> i32 {
     with_quotes(|quotes| {
         let found = Parity::fit(spot, quotes)?;
         let count: usize = found.expiries.iter().map(|f| f.pairs.len()).sum();
-        let mut out = vec![0.0, count as f64, f64::NAN];
+        let mut out = vec![0.0, count as f64, found.trust];
         out.extend([found.rate, found.dividend, found.error.unwrap_or(f64::NAN)]);
         for f in &found.expiries {
             out.extend([f.expiry, f.pairs.len() as f64, f.price]);
@@ -720,7 +727,6 @@ pub extern "C" fn chain_suspects(spot: f64) -> i32 {
 /// of each expiry agree on. A rate that nobody knows is not a number (NaN). The
 /// quotes tell it, or else it counts as 0.
 fn market(spot: f64, rate: f64, dividend: f64, quotes: &[Quote]) -> Answer<ForwardCurve> {
-    let known = |rate: f64| (!rate.is_nan()).then_some(rate);
     if let Ok(found) = Parity::fit(spot, quotes) {
         return Ok(found.curve(known(rate), known(dividend))?);
     }

@@ -8,9 +8,11 @@ use options_pricer::asian::{self, Asian, Averaging};
 use options_pricer::barrier::{self, Barrier, BarrierType};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
-use options_pricer::heston::{self, HestonParams};
 use options_pricer::tree::{self, TreeKind};
-use options_pricer::{black_scholes, implied_vol, monte_carlo, McConfig, OptionKind, Style};
+use options_pricer::{
+    bates, black_scholes, heston, implied_vol, merton, monte_carlo, BatesParams, Jumps, McConfig,
+    MertonParams, OptionKind, Style,
+};
 use std::fmt::Write as _;
 
 pub fn price(mut a: Args) -> CliResult<String> {
@@ -214,25 +216,56 @@ pub fn asian(mut a: Args) -> CliResult<String> {
 }
 
 pub fn heston(mut a: Args) -> CliResult<String> {
-    let (m, o) = (a.market()?, a.option()?);
-    let p = HestonParams {
-        v0: a.number("v0")?,
-        kappa: a.number("kappa")?,
-        theta: a.number("theta")?,
-        xi: a.number("xi")?,
-        rho: a.number("rho")?,
-    };
+    let (m, o, p) = (a.market()?, a.option()?, a.heston()?);
     a.finish()?;
     let price = heston::price(&m, &p, &o).map_err(say)?;
-    let mut out = format!("{:<28}{price:.6}\n", "Price");
-    // Far in the wings the time value can be too small to invert.
-    if let Ok(vol) = heston::smile_vol(&m, &p, &o) {
-        let _ = writeln!(out, "{:<28}{}", "Black-Scholes volatility", percent(vol, 2));
-    }
+    let mut out = model_price(price, heston::smile_vol(&m, &p, &o).ok());
     if !p.satisfies_feller() {
         out += "Note: 2 kappa theta < xi^2, so the variance can touch zero.\n";
     }
     Ok(out)
+}
+
+pub fn merton(mut a: Args) -> CliResult<String> {
+    let (m, o, jumps) = (a.market_with_vol()?, a.option()?, a.jumps()?);
+    a.finish()?;
+    let p = MertonParams { vol: m.vol, jumps };
+    let price = merton::price(&m, &p, &o).map_err(say)?;
+    let calm = black_scholes::price(&m, &o).map_err(say)?;
+    let mut out = model_price(price, merton::smile_vol(&m, &p, &o).ok());
+    out += &about_jumps(jumps, o.expiry, calm);
+    if let Ok(g) = merton::greeks(&m, &p, &o) {
+        let _ = write!(out, "\n{}", greeks_table(&g));
+    }
+    Ok(out)
+}
+
+pub fn bates(mut a: Args) -> CliResult<String> {
+    let (m, o) = (a.market()?, a.option()?);
+    let (heston, jumps) = (a.heston()?, a.jumps()?);
+    a.finish()?;
+    let p = BatesParams { heston, jumps };
+    let price = bates::price(&m, &p, &o).map_err(say)?;
+    let calm = heston::price(&m, &heston, &o).map_err(say)?;
+    let out = model_price(price, bates::smile_vol(&m, &p, &o).ok());
+    Ok(out + &about_jumps(jumps, o.expiry, calm))
+}
+
+fn model_price(price: f64, vol: Option<f64>) -> String {
+    let mut out = format!("{:<28}{price:.6}\n", "Price");
+    // Far in the wings the time value can be too small to invert.
+    if let Some(vol) = vol {
+        let _ = writeln!(out, "{:<28}{}", "Black-Scholes volatility", percent(vol, 2));
+    }
+    out
+}
+
+fn about_jumps(jumps: Jumps, expiry: f64, calm: f64) -> String {
+    let chance = percent(-(-jumps.per_year * expiry).exp_m1(), 2);
+    format!(
+        "{:<28}{calm:.6}\n{:<28}{chance}\n",
+        "Price without jumps", "Chance of a jump by then"
+    )
 }
 
 pub fn hedge(mut a: Args) -> CliResult<String> {
@@ -241,6 +274,7 @@ pub fn hedge(mut a: Args) -> CliResult<String> {
         rebalances: a.count_or("rebalances", 63)?,
         realised_vol: a.number_or("realised-vol", m.vol)?,
         drift: a.number_or("drift", m.rate)?,
+        jumps: a.jumps_if_given()?,
         cost: a.number_or("cost", 0.0)?,
     };
     let config = McConfig {
@@ -262,6 +296,18 @@ pub fn hedge(mut a: Args) -> CliResult<String> {
         ("Average of worst 5%", -r.expected_shortfall(0.05)),
     ] {
         let _ = writeln!(out, "{name:<22}{:>10}", fixed(value, 4));
+    }
+    if plan.jumps != Jumps::NONE {
+        let real = MertonParams {
+            vol: plan.realised_vol,
+            jumps: plan.jumps,
+        };
+        let _ = writeln!(
+            out,
+            "\nWith its jumps the price moves {} a year, and the option was sold for {}.",
+            percent(real.total_vol(), 1),
+            percent(m.vol, 1)
+        );
     }
     Ok(out)
 }

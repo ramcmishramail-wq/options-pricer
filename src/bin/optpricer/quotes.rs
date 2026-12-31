@@ -30,7 +30,7 @@ impl Chain {
         let rate = a.number_if_given("rate")?;
         let dividend = a.number_if_given("dividend")?;
         let (Table { quotes, source, .. }, mut note) = read_quotes(a)?;
-        let spot = spot_or_found(given, &quotes)?;
+        let spot = spot_or_found(given, &quotes, rate, dividend)?;
         let mut read = Vec::new();
         if given.is_none() {
             read.push(format!("spot {}", fixed(spot, 2)));
@@ -177,15 +177,20 @@ fn read_quotes(mut a: Args) -> CliResult<(Table, String)> {
 }
 
 /// The spot that was given, or the one that the quotes point to.
-fn spot_or_found(given: Option<f64>, quotes: &[chain::Quote]) -> CliResult<f64> {
-    let find = || parity::spot(quotes).map_err(|e| format!("--spot is required here: {e}"));
-    given.map_or_else(find, Ok)
+fn spot_or_found(
+    given: Option<f64>,
+    quotes: &[chain::Quote],
+    rate: Option<f64>,
+    dividend: Option<f64>,
+) -> CliResult<f64> {
+    let needed = |e| format!("--spot is required here: {e}");
+    given.map_or_else(|| parity::spot(quotes, rate, dividend).map_err(needed), Ok)
 }
 
 pub fn parity(mut a: Args) -> CliResult<String> {
     let given = a.number_if_given("spot")?;
     let (Table { quotes, .. }, mut note) = read_quotes(a)?;
-    let spot = spot_or_found(given, &quotes)?;
+    let spot = spot_or_found(given, &quotes, None, None)?;
     let found = Parity::fit(spot, &quotes).map_err(say)?;
     if given.is_none() {
         note += &format!("Read from the calls and puts: spot {}\n", fixed(spot, 2));
@@ -228,6 +233,14 @@ pub fn parity(mut a: Args) -> CliResult<String> {
         percent(found.dividend, 2),
         error(found.error)
     );
+    if found.trust < 0.8 {
+        let _ = writeln!(
+            out,
+            "\nWith so little time left, the prices hardly tell the interest rate.\n\
+             The last line leans towards a usual rate of {}.",
+            percent(parity::USUAL_RATE, 0)
+        );
+    }
     if !odd.is_empty() {
         out += "\n";
         out += &odd;

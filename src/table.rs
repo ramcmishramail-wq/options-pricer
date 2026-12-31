@@ -96,7 +96,7 @@ pub fn read(text: &str, expiry: Option<f64>) -> Result<Table> {
 /// // One expiry cannot tell dividends from a lower share price. Two can. It is 100.
 /// let one = table::read(near, Some(0.25)).unwrap();
 /// let both = table::read_all(&[(near, Some(0.25)), (far, Some(0.5))]).unwrap();
-/// let [one, both] = [one, both].map(|table| parity::spot(&table.quotes).unwrap());
+/// let [one, both] = [one, both].map(|table| parity::spot(&table.quotes, None, None).unwrap());
 /// assert!((one - 99.75).abs() < 0.02);
 /// assert!((both - 100.0).abs() < 0.02);
 /// ```

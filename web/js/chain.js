@@ -35,22 +35,35 @@ export function openChain() {
   Object.assign(chain, { quotes, strikes, expiries });
   if (!quotes.length || waiting) return chain;
 
-  const [found, unknown] = attempt(() => pricer.chain_spot()[0]);
-  const [parity, reason] = attempt(() => {
-    if ((spot ?? found) == null) throw new PricingError(unknown);
-    return rows(pricer.chain_parity(spot ?? found), 6);
+  const spotWith = (...rates) => pricer.chain_spot(...rates)[0];
+  const [found, unknown] = attempt(() => {
+    return spotWith(known("chainRate"), known("chainDividend"));
   });
   Object.assign(chain, { found, spot: spot ?? found });
   Object.assign(chain, { rate: rate ?? 0, dividend: dividend ?? 0 });
+  const [parity, reason] = attempt(() => {
+    if (chain.spot == null) throw new PricingError(unknown);
+    const ratesAt = (spot) => rows(pricer.chain_parity(spot), 6);
+    // What the quotes say on their own, whatever somebody typed.
+    return { used: ratesAt(chain.spot), alone: ratesAt(spot ?? spotWith(NaN, NaN)) };
+  });
   if (parity) {
-    const [[, , , ...all], ...expiries] = parity;
     // The forward prices fix the difference between the two rates, so with one of
     // them the other follows.
-    const difference = 100 * (all[0] - all[1]);
-    chain.rate = rate ?? (dividend == null ? 100 * all[0] : dividend + difference);
+    const [, , , readRate, readDividend] = parity.used[0];
+    const difference = 100 * (readRate - readDividend);
+    chain.rate = rate ?? (dividend == null ? 100 * readRate : dividend + difference);
     chain.dividend = dividend ?? chain.rate - difference;
+    const [[, , trust, ...all], ...expiries] = parity.alone;
     const odd = rows(pricer.chain_suspects(chain.spot), 3);
-    chain.parity = { rate: all[0], dividend: all[1], error: all[2], expiries, odd };
+    chain.parity = {
+      rate: all[0],
+      dividend: all[1],
+      error: all[2],
+      trust,
+      expiries,
+      odd,
+    };
   } else {
     chain.reason = reason;
   }
@@ -62,6 +75,9 @@ export function openChain() {
     gapDays: expiries.length > 1 && gapDays > 2 ? Math.round(gapDays) : gapDays,
   });
 }
+
+/** A typed rate as a fraction, or NaN, so that the library reads it from the quotes. */
+const known = (key) => (state[key] == null ? NaN : state[key] / 100);
 
 /** Halfway between the two values around a level. The lowest value comes first. */
 function between(values, level) {
@@ -77,9 +93,7 @@ function between(values, level) {
 export function fitChain() {
   const { quotes, spot, expiries } = openChain();
   if (chain.fit || spot == null || spotGap() > 0.5) return chain.fit;
-  // Where nobody typed a rate, the library reads it from the quotes. Every expiry
-  // keeps its own forward price then.
-  const known = (key) => (state[key] == null ? NaN : state[key] / 100);
+  // Every expiry keeps its own forward price if nobody typed both rates.
   const screened = pricer.screen_chain(spot, known("chainRate"), known("chainDividend"));
   rows(screened, 2).forEach(([vol, role], i) => {
     const [used, spare, wrong] = [0, 1, 2].map((v) => v === role);

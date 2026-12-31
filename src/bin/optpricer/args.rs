@@ -2,7 +2,7 @@
 
 use crate::CliResult;
 use options_pricer::finite_difference::CashDividend;
-use options_pricer::{Market, McConfig, OptionKind, Style, Vanilla};
+use options_pricer::{HestonParams, Jumps, Market, McConfig, OptionKind, Style, Vanilla};
 use std::collections::BTreeMap;
 
 /// The `--name value` pairs, ticked off as commands read them so that a
@@ -108,6 +108,33 @@ impl Args {
             kind,
             strike: self.number("strike")?,
             expiry: self.expiry()?,
+        })
+    }
+
+    /// Sudden moves of the price.
+    pub fn jumps(&mut self) -> CliResult<Jumps> {
+        Ok(Jumps {
+            per_year: self.number("jumps")?,
+            mean: self.number("jump-mean")?,
+            spread: self.number_or("jump-spread", 0.0)?,
+        })
+    }
+
+    pub fn jumps_if_given(&mut self) -> CliResult<Jumps> {
+        let given = ["jumps", "jump-mean", "jump-spread"].map(|name| self.has(name));
+        match given.contains(&true) {
+            true => self.jumps(),
+            false => Ok(Jumps::NONE),
+        }
+    }
+
+    pub fn heston(&mut self) -> CliResult<HestonParams> {
+        Ok(HestonParams {
+            v0: self.number("v0")?,
+            kappa: self.number("kappa")?,
+            theta: self.number("theta")?,
+            xi: self.number("xi")?,
+            rho: self.number("rho")?,
         })
     }
 

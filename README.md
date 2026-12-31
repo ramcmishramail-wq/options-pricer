@@ -202,21 +202,21 @@ The same commands read the table on [NSE's option chain page](https://www.nseind
 ```console
 $ optpricer surface --file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d
 Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.
-Read from the calls and puts: spot 24011.17, rate 6.35% (give or take 0.83%), dividend yield 0.99%
+Read from the calls and puts: spot 24011.34, rate 6.18% (give or take 0.80%), dividend yield 0.83%
 
  expiry  quotes    forward         a        b      rho        m        s   vol error
-  0.082      41   24117.41   0.00093   0.0059  -0.9024   0.0365   0.0251      0.020%
-  0.159      27   24216.14   0.00165   0.0117  -0.7293   0.0431   0.0327      0.020%
+  0.082      41   24117.41   0.00093   0.0059  -0.9022   0.0365   0.0251      0.020%
+  0.159      27   24216.14   0.00165   0.0117  -0.7294   0.0430   0.0327      0.020%
 
 The curves follow 68 of the 125 quotes. Another 54 are in the money and say less about volatility.
-The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.25% volatility, and the curve says 14.63%.
+The put 23300 for expiry 0.082 looks old or wrong: 146.45 means 16.24% volatility, and the curve says 14.63%.
 The call 24900 for expiry 0.082 looks old or wrong: 115.125 means 13.83% volatility, and the curve says 11.61%.
 The call 25000 for expiry 0.159 looks old or wrong: 104.925 means 9.57% volatility, and the curve says 11.62%.
 
 Implied / local volatility
- expiry         21610.05         22810.61         24011.17         25211.73         26412.29
+ expiry         21610.20         22810.77         24011.34         25211.91         26412.47
   0.082  17.77% / 23.52%  15.57% / 18.60%  13.22% / 13.45%  11.28% / 10.06%  11.01% / 10.98%
-  0.159  17.50% / 22.62%  15.45% / 18.17%  13.28% / 13.54%   11.37% / 9.74%  10.97% / 10.92%
+  0.159  17.50% / 22.62%  15.44% / 18.16%  13.28% / 13.53%   11.37% / 9.74%  10.97% / 10.92%
 
 No static arbitrage within 3 standard deviations.
 ```
@@ -230,12 +230,12 @@ The curves also tell how likely the prices make each final level of the index:
 ```console
 $ optpricer chances --file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d
 Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.
-Read from the calls and puts: spot 24011.17, rate 6.35% (give or take 0.83%), dividend yield 0.99%
+Read from the calls and puts: spot 24011.34, rate 6.18% (give or take 0.80%), dividend yield 0.83%
 
 Levels that the price ends below with this chance
  expiry    forward        10%        25%        50%        75%        90%
-  0.082   24117.41   22906.08   23583.23   24221.64   24752.06   25174.76
-  0.159   24216.14   22520.96   23508.30   24392.66   25085.99   25646.19
+  0.082   24117.41   22906.20   23583.31   24221.62   24751.96   25174.68
+  0.159   24216.14   22521.29   23508.53   24392.62   25085.72   25646.00
 
 Chance to end below
  expiry   21600.00   22800.00   24000.00   25200.00   26400.00
@@ -252,13 +252,13 @@ One more number sums up all strikes: the volatility that they expect together fo
 ```console
 $ optpricer index --file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d
 Prices are halfway between bid and ask. Left out: 11 options with no bid or no ask.
-Read from the calls and puts: spot 24011.17, rate 6.35% (give or take 0.83%), dividend yield 0.99%
+Read from the calls and puts: spot 24011.34, rate 6.18% (give or take 0.80%), dividend yield 0.83%
 
  expiry  strikes     lowest    highest   formula    curves
-  0.082       39   22000.00   26000.00    13.33%    13.44%
+  0.082       39   22000.00   26000.00    13.32%    13.44%
   0.159       26   21600.00   26800.00    13.38%    13.62%
 
-Volatility for the next 30 days           13.33%    13.44%
+Volatility for the next 30 days           13.32%    13.44%
 Move on a typical day                      0.84%     0.85%
 
 The formula is the one behind India VIX. It adds up the strikes in the table alone.
@@ -272,7 +272,7 @@ The formula of the exchanges adds up the strikes in the table and knows nothing 
 ```console
 $ optpricer strategy --name iron-condor --strikes 22500,23000,25000,25500 --file data/sample_table.csv --expiry 30d
 Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
-Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
+Read from the calls and puts: spot 24019.78, rate 4.94% (give or take 1.02%), dividend yield 0.00%
 
  expiry 0.082                price     curve
   +1  put 22500              31.75     31.53
@@ -281,21 +281,21 @@ Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), di
   +1  call 25500             12.85     12.78
 
 Credit        82.5500
-By the curves 83.5701
+By the curves 83.5676
 Bid-ask gap   1.6250  for buying at the ask and selling at the bid
 Max profit    82.5500
 Max loss      417.4500
 Break-even    22917.4500, 25082.5500
 Profit chance 77.3%
 
-delta      -0.029974  per 1.00 of spot
+delta      -0.029971  per 1.00 of spot
 gamma      -0.000260  change in delta per 1.00 of spot
-vega      -15.492172  per volatility point
-theta       3.338725  per calendar day
-rho        -0.523001  per percentage point of rate
+vega      -15.493117  per volatility point
+theta       3.336638  per calendar day
+rho        -0.523008  per percentage point of rate
 vanna      -0.003820  change in delta per volatility point
-volga       0.128309  change in vega per volatility point
-charm       0.001634  change in delta per calendar day
+volga       0.128152  change in vega per volatility point
+charm       0.001613  change in delta per calendar day
 
 The chance is what the prices of options imply. It is not a forecast.
 ```
