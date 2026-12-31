@@ -319,6 +319,30 @@ The curves are not used as they are beyond the last strikes. Now and then one tu
 
 **What it means.** The number is for a whole year. Divide it by $\sqrt{252}$ for the move on a typical trading day, or multiply it by $\sqrt T$ for the typical move until the expiry. Like the chances above, it is not a forecast. For five American stock indexes from 1996 to 2003, options [expected more variance on average than there was](https://engineering.nyu.edu/sites/default/files/2019-01/CarrReviewofFinStudiesMarch2009-a.pdf) (Carr and Wu). Those who sell protection want to be paid for the risk.
 
+## Positions at quoted prices
+
+Whoever opens a position trades with the other side of the table: options are bought at the ask and sold at the bid. `Strategy::cost` adds that up. The break-evens and the largest profit and loss follow from the cost and the payoff alone, and interest on the cost is ignored, as usual.
+
+The fitted curves add two things:
+
+- **What the position is worth.** Each option is valued with the volatility of its own strike. The cost is higher than this value, and the difference is about what the gaps between bid and ask take. The Greeks also use the volatility of each strike, and assume that it stays the same when the spot moves.
+- **The chance of profit.** It is the chance, as in the [section above](#chances-of-the-final-price), that the spot ends where the position makes money.
+
+It is common to use the volatility at the forward price for this chance, and to ignore those of the other strikes. The table shows what that does. Each line sums up 400 simulated tables with bid and ask prices for 30 days, from Heston models with the slope of an index. The strikes lie near the forward price and about one standard deviation to either side. The numbers are typical errors of the chance in percentage points:
+
+| Position | With the curves | One volatility for all strikes |
+|---|---|---|
+| Straddle | 0.1 | 1.2 |
+| Strangle | 0.1 | 1.1 |
+| Bull call spread | 0.1 | 3.3 |
+| Butterfly | 0.2 | 1.0 |
+| Iron condor | 0.1 | 1.2 |
+| Covered call | 0.1 | 4.1 |
+
+Where a position wins on both sides or loses on both, the two errors partly cancel. For a bull call spread or a covered call they do not, and one volatility makes the chance too low.
+
+**A high chance of profit does not make a position good.** An iron condor may win 3 times in 4 and lose several times as much in the fourth. By the chances that the prices imply, every position is worth its value by the curves, so on average it earns no more than interest, and loses what the gap between bid and ask takes.
+
 ## Discrete hedging
 
 Sell one option for its Black-Scholes price, hold $\Delta$ shares, and adjust only $n$ times. The final profit is then random. If volatility was forecast correctly its mean is about zero, and its standard deviation is roughly (Derman and Kamal)

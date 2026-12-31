@@ -350,6 +350,91 @@ fn all_options_expect_one_volatility() {
 }
 
 #[test]
+fn a_position_is_opened_at_the_prices_of_a_table() {
+    let tables = "--file data/sample_table.csv,data/sample_table_later.csv --expiry 30d,58d";
+    let condor =
+        |strikes: &str| format!("strategy --name iron-condor --strikes {strikes} {tables}");
+    let out = ok(&condor("22500,23000,25000,25500"));
+    let row = |out: &str, start: &str| -> Vec<f64> {
+        let line = out.lines().find(|l| l.trim_start().starts_with(start));
+        let line = line.unwrap_or_else(|| panic!("no `{start}` in {out}"));
+        let words = line.trim_start()[start.len()..].split([' ', ',', '%']);
+        words.filter_map(|word| word.parse().ok()).collect()
+    };
+    let legs = [
+        "+1  put 22500",
+        "-1  put 23000",
+        "-1  call 25000",
+        "+1  call 25500",
+    ];
+    let [low, put, call, high] = legs.map(|leg| row(&out, leg)[0]);
+    let credit = put + call - low - high;
+    assert!((row(&out, "Credit")[0] - credit).abs() < 1e-9, "{out}");
+    assert_eq!(row(&out, "Max profit"), row(&out, "Credit"));
+    assert!((row(&out, "Max loss")[0] - (500.0 - credit)).abs() < 1e-9);
+    let break_even = row(&out, "Break-even");
+    assert!((break_even[0] - (23_000.0 - credit)).abs() < 1e-9, "{out}");
+    assert!((break_even[1] - (25_000.0 + credit)).abs() < 1e-9, "{out}");
+    // Buyers and sellers are apart, so the position brings in less than it is worth.
+    let (fair, gap) = (row(&out, "By the curves")[0], row(&out, "Bid-ask gap")[0]);
+    assert!(credit < fair && fair < credit + 1.5 * gap, "{out}");
+    let chance = |level: f64| {
+        let out = ok(&format!("chances {tables} --levels {level}"));
+        let line = out.lines().rfind(|l| l.starts_with("  0.082"));
+        let chance = line.unwrap().split_whitespace().last().unwrap();
+        chance.trim_end_matches('%').parse::<f64>().unwrap()
+    };
+    let between = chance(break_even[1]) - chance(break_even[0]);
+    assert!(
+        (row(&out, "Profit chance")[0] - between).abs() < 0.11,
+        "{out}"
+    );
+    assert!(!out.contains("looks old"), "{out}");
+
+    // One of the prices that are old on purpose.
+    let out = ok(&condor("22800,23300,25000,25500"));
+    let line = out.lines().find(|l| l.contains("put 23300")).unwrap();
+    assert!(line.contains("looks old or wrong"), "{out}");
+    assert_eq!(out.matches("looks old").count(), 1, "{out}");
+
+    // The other expiry, and shares at the price that the options point to.
+    let covered = ok(&format!(
+        "strategy --name covered-call --strikes 24600 {tables} --at 58d"
+    ));
+    assert!(covered.contains("expiry 0.159"), "{covered}");
+    assert_eq!(row(&covered, "+1  underlying"), [24011.17, 24011.17]);
+
+    // A plain list has no bids and asks.
+    let out = ok("strategy --name straddle --strikes 100 --file data/sample_chain.csv --at 0.5");
+    assert!(out.contains("no bids and asks"), "{out}");
+    assert!(!out.contains("Bid-ask gap"), "{out}");
+    assert!((row(&out, "Cost")[0] - 11.64).abs() < 1e-9, "{out}");
+
+    for (line, message) in [
+        (
+            condor("22500,22999,25000,25500"),
+            "--strikes: the put 22999 has no bid and ask. The nearest that do are 22900 and 23000",
+        ),
+        (
+            condor("22500,23000,25000,31000"),
+            "--strikes: the call 31000 has no bid and ask. The nearest that does is 26000",
+        ),
+        (
+            condor("22500,23000,25000,25500 --at 31d"),
+            "--at is 31 days, but the options expire in 30 days or 58 days",
+        ),
+        (condor("22500,23000,25000,25500 --at soon"), "--at: `soon`"),
+        (
+            condor("22500,23000,25000,25500 --vol 20%"),
+            "--vol is not an option of this command",
+        ),
+        (condor("22500,23000"), "iron-condor takes 4 strikes"),
+    ] {
+        fails(&line, message);
+    }
+}
+
+#[test]
 fn a_book_is_valued_and_its_change_explained() {
     let market = "--file data/sample_book.csv --spot 100 --rate 4% --dividend 1%";
     let out = ok(&format!("book {market} --days 5 --confidence 97.5%"));

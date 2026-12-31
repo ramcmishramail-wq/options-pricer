@@ -13,7 +13,7 @@ Option pricing in Rust, with no dependencies. It prices the same contract severa
 | Barrier options | Reiner-Rubinstein closed form, Monte Carlo with a Brownian-bridge correction |
 | Asian options | closed form for a geometric average, Monte Carlo for an arithmetic one |
 | Digital options | closed form |
-| Multi-leg strategies | value, Greeks, break-evens, largest profit and loss, chance of profit |
+| Multi-leg strategies | cost, value, Greeks, break-evens, largest profit and loss, chance of profit, for one volatility or at the prices in an option table |
 
 It also has:
 
@@ -267,9 +267,44 @@ The curves fill in those between and beyond them.
 
 The formula of the exchanges adds up the strikes in the table and knows nothing of those beyond, so it tends to come out too low. The curves fill them in. These tables were made with 13.44% and 13.61%, and the curves come within 0.02 points of both. The guide has [the formula, the errors of both ways and what the number means](docs/methods.md#a-volatility-index).
 
+`optpricer strategy` opens a position at the prices in the table. Options are bought at the ask and sold at the bid, and the chance of profit follows from the chances above:
+
+```console
+$ optpricer strategy --name iron-condor --strikes 22500,23000,25000,25500 --file data/sample_table.csv --expiry 30d
+Prices are halfway between bid and ask. Left out: 5 options with no bid or no ask.
+Read from the calls and puts: spot 24017.39, rate 5.06% (give or take 1.08%), dividend yield 0.00%
+
+ expiry 0.082                price     curve
+  +1  put 22500              31.75     31.53
+  -1  put 23000              71.10     71.78
+  -1  call 25000             56.05     56.11
+  +1  call 25500             12.85     12.78
+
+Credit        82.5500
+By the curves 83.5701
+Bid-ask gap   1.6250  for buying at the ask and selling at the bid
+Max profit    82.5500
+Max loss      417.4500
+Break-even    22917.4500, 25082.5500
+Profit chance 77.3%
+
+delta      -0.029974  per 1.00 of spot
+gamma      -0.000260  change in delta per 1.00 of spot
+vega      -15.492172  per volatility point
+theta       3.338725  per calendar day
+rho        -0.523001  per percentage point of rate
+vanna      -0.003820  change in delta per volatility point
+volga       0.128309  change in vega per volatility point
+charm       0.001634  change in delta per calendar day
+
+The chance is what the prices of options imply. It is not a forecast.
+```
+
+This condor brings in 82.55 and ends with a profit in about 3 cases out of 4. That does not make it a bargain, because it can lose five times as much as it can win. The curves value it at 83.57, so you get about one point less than it is worth. [The guide](docs/methods.md#positions-at-quoted-prices) says more, and shows how far off the chance would be with one volatility for all strikes. When there are several expiries, `--at 58d` picks a later one.
+
 One file can hold several tables too. Put a line such as `Expiry 30d` above each, and leave out `--expiry`.
 
-[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Under "Your quotes", paste a table or open its file, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that, so several such files can be opened at once. "Add another expiry" puts one more table beside those you have. The page takes everything else from the prices, and the tables stay on your device.
+[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) reads such tables without a command line. Under "Your quotes", paste a table or open its file, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that, so several such files can be opened at once. "Add another expiry" puts one more table beside those you have. The page takes everything else from the prices, and the tables stay on your device.
 
 ![The page with the chances that the sample tables give to each final share price](docs/quotes.png)
 
@@ -284,7 +319,7 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 ## How it is tested
 
 - **Against published numbers:** Hull's textbook example, the American puts in Longstaff and Schwartz (2001), Haug's barrier table, and the Heston test case of Fang and Oosterlee (2008).
-- **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
+- **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error. The value of a position must be the average of what it pays, by the chances that give its chance of profit.
 - **Against theory:** the chances and the expected volatility read from the quotes of a known model are the model's own, simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 - **Against QuantLib:** 1,050 random contracts priced by [QuantLib](https://www.quantlib.org), an independent and widely used library. [`generate.py`](tests/quantlib/generate.py) makes them, and can make more.
 - **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, opens files, pastes tables, and reloads it. Without Chrome, that part is skipped.

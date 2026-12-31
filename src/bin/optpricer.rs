@@ -9,9 +9,9 @@ use options_pricer::hedging::{self, HedgePlan};
 use options_pricer::heston::VolQuote;
 use options_pricer::parity::{self, Parity};
 use options_pricer::portfolio::{self, Book, Change, Entry, Holding};
-use options_pricer::strategy::{Instrument, Strategy};
+use options_pricer::strategy::{Instrument, Leg, Profile, Strategy};
 use options_pricer::surface::{Arbitrage, Surface};
-use options_pricer::table::{self, Source};
+use options_pricer::table::{self, Source, Table};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
     asian, black_scholes, heston, implied_vol, monte_carlo, vol_index, ForwardCurve, Greeks,
@@ -59,7 +59,9 @@ COMMANDS
                                         [--levels 90,110]
   index     The volatility that all of them expect together, as in India VIX
                                         [--days 30]
-            These five read --spot, --rate and --dividend from the quotes if
+  strategy  A position as above, opened at these prices
+                                        --name --strikes [--at 58d]
+            These six read --spot, --rate and --dividend from the quotes if
             they are missing. The file can also be the option table of an
             exchange, with the calls left of the strike and the puts right of it.
             Then say when they expire   --file <table> --expiry 30d
@@ -159,7 +161,7 @@ impl Args {
     }
 
     fn expiry(&mut self) -> CliResult<f64> {
-        parse_expiry(&self.required("expiry")?)
+        parse_time("expiry", &self.required("expiry")?)
     }
 
     /// Market without a volatility, for commands that do not take one.
@@ -243,18 +245,19 @@ fn parse_number(text: &str) -> Option<f64> {
 }
 
 /// Years, or days when written like `90d`.
-fn parse_expiry(text: &str) -> CliResult<f64> {
+/// The time that `option` gives, in years.
+fn parse_time(option: &str, text: &str) -> CliResult<f64> {
     let years = match text.strip_suffix('d') {
         Some(days) => parse_number(days).map(|d| d / 365.0),
         None => parse_number(text),
     };
     match years {
         Some(years) if years > 100.0 => Err(format!(
-            "--expiry: `{text}` means over 100 years. Write the time left in years or days (90d)"
+            "--{option}: `{text}` means over 100 years. Write the time left in years or days (90d)"
         )),
         Some(years) => Ok(years),
         None => Err(format!(
-            "--expiry: `{text}` is not a number of years or days (90d)"
+            "--{option}: `{text}` is not a number of years or days (90d)"
         )),
     }
 }
@@ -538,13 +541,9 @@ fn cmd_heston(mut a: Args) -> CliResult<String> {
     Ok(out)
 }
 
-fn cmd_strategy(mut a: Args) -> CliResult<String> {
-    let m = a.market_with_vol()?;
-    let expiry = a.expiry()?;
-    let name = a.required("name")?;
-    let strikes = a.numbers("strikes")?;
-    a.finish()?;
-    let strategy = match (name.as_str(), &strikes[..]) {
+/// One of the positions that have a name.
+fn named_strategy(name: &str, strikes: &[f64], expiry: f64) -> CliResult<Strategy> {
+    match (name, strikes) {
         ("straddle", &[k]) => Strategy::straddle(k, expiry),
         ("covered-call", &[k]) => Strategy::covered_call(k, expiry),
         ("strangle", &[p, c]) => Strategy::strangle(p, c, expiry),
@@ -557,18 +556,18 @@ fn cmd_strategy(mut a: Args) -> CliResult<String> {
         ("iron-condor", _) => return Err("iron-condor takes 4 strikes".into()),
         _ => return Err(format!("--name: `{name}` is not a known strategy")),
     }
-    .map_err(say)?;
+    .map_err(say)
+}
 
-    let mut out = String::new();
-    for leg in strategy.legs() {
-        let what = match leg.instrument {
-            Instrument::Underlying => "underlying".to_string(),
-            Instrument::Option(o) => format!("{:?} {}", o.kind, o.strike).to_lowercase(),
-        };
-        let _ = writeln!(out, "{:>+4}  {what}", leg.quantity);
+fn leg_name(leg: &Leg) -> String {
+    match leg.instrument {
+        Instrument::Underlying => "underlying".into(),
+        Instrument::Option(o) => format!("{:?} {}", o.kind, o.strike).to_lowercase(),
     }
-    out.push('\n');
-    let p = strategy.profile(&m).map_err(say)?;
+}
+
+/// What a position costs and can earn, with other lines about the cost.
+fn profile_table(p: &Profile, about_cost: &[(&str, String)]) -> String {
     let label = if p.cost >= 0.0 { "Cost" } else { "Credit" };
     let limit = |v: Option<f64>| v.map_or("unlimited".into(), |v| fixed(v, 4));
     let break_evens: Vec<String> = p.break_evens.iter().map(|&b| fixed(b, 4)).collect();
@@ -576,17 +575,114 @@ fn cmd_strategy(mut a: Args) -> CliResult<String> {
         [] => "none".into(),
         some => some.join(", "),
     };
-    for (name, value) in [
-        (label, fixed(p.cost.abs(), 4)),
+    let mut rows = vec![(label, fixed(p.cost.abs(), 4))];
+    rows.extend_from_slice(about_cost);
+    rows.extend([
         ("Max profit", limit(p.max_profit)),
         ("Max loss", limit(p.max_loss)),
         ("Break-even", break_evens),
         ("Profit chance", percent(p.chance_of_profit, 1)),
-    ] {
-        let _ = writeln!(out, "{name:<14}{value}");
+    ]);
+    let rows = rows.iter();
+    rows.map(|(name, value)| format!("{name:<14}{value}\n"))
+        .collect()
+}
+
+fn cmd_strategy(mut a: Args) -> CliResult<String> {
+    if a.values.contains_key("file") {
+        return strategy_at_quotes(a);
+    }
+    let m = a.market_with_vol()?;
+    let expiry = a.expiry()?;
+    let name = a.required("name")?;
+    let strikes = a.numbers("strikes")?;
+    a.finish()?;
+    let strategy = named_strategy(&name, &strikes, expiry)?;
+
+    let mut out = String::new();
+    for leg in strategy.legs() {
+        let _ = writeln!(out, "{:>+4}  {}", leg.quantity, leg_name(leg));
     }
     out.push('\n');
+    out += &profile_table(&strategy.profile(&m).map_err(say)?, &[]);
+    out.push('\n');
     out += &greeks_table(&strategy.greeks(&m).map_err(say)?);
+    Ok(out)
+}
+
+/// A position opened at the prices of an option table.
+fn strategy_at_quotes(mut a: Args) -> CliResult<String> {
+    let name = a.required("name")?;
+    let strikes = a.numbers("strikes")?;
+    let at = a.text("at").map(|text| parse_time("at", &text));
+    let at = at.transpose()?;
+    let chain = Chain::read(a)?;
+    let surface = chain.surface()?;
+
+    let mut dates: Vec<f64> = chain.quotes.iter().map(|q| q.option.expiry).collect();
+    dates.sort_by(f64::total_cmp);
+    dates.dedup();
+    let expiry = match at {
+        None => dates[0],
+        Some(at) => *dates
+            .iter()
+            .find(|&&date| (date - at).abs() < 1e-6)
+            .ok_or_else(|| {
+                let dates: Vec<String> = dates.iter().map(|&date| in_days(date)).collect();
+                format!(
+                    "--at is {}, but the options expire in {}",
+                    in_days(at),
+                    dates.join(" or ")
+                )
+            })?,
+    };
+    let strategy = named_strategy(&name, &strikes, expiry)?;
+
+    let mut out = chain.note.clone();
+    let title = format!("expiry {expiry:.3}");
+    let _ = writeln!(out, " {title:<23}{:>10}{:>10}", "price", "curve");
+    let mut gap = 0.0;
+    for leg in strategy.legs() {
+        let (price, curve, remark) = match leg.instrument {
+            Instrument::Underlying => (surface.spot(), surface.spot(), ""),
+            Instrument::Option(o) => {
+                let (quote, verdict) = chain.find(&o)?;
+                let remark = match verdict {
+                    Verdict::Odd(_) | Verdict::Impossible(_) => {
+                        "  looks old or wrong, so you may not get it"
+                    }
+                    _ => "",
+                };
+                gap += leg.quantity.abs() * quote.error;
+                let price = quote.price + leg.quantity.signum() * quote.error;
+                (price, surface.price(&o).map_err(say)?, remark)
+            }
+        };
+        let _ = writeln!(
+            out,
+            "{:>+4}  {:<18}{:>10}{:>10}{remark}",
+            leg.quantity,
+            leg_name(leg),
+            fixed(price, 2),
+            fixed(curve, 2)
+        );
+    }
+    let cost = strategy.cost(&chain.quotes, surface.spot()).map_err(say)?;
+    let worth = strategy.value(&surface).map_err(say)?;
+    let mut about_cost = vec![("By the curves", fixed(worth.abs(), 4))];
+    if chain.source == Source::BidAsk {
+        let note = "  for buying at the ask and selling at the bid";
+        about_cost.push(("Bid-ask gap", fixed(gap, 4) + note));
+    }
+    let profile = strategy.profile_at(cost, &surface).map_err(say)?;
+    out.push('\n');
+    out += &profile_table(&profile, &about_cost);
+    out.push('\n');
+    out += &greeks_table(&strategy.greeks(&surface).map_err(say)?);
+    out += "\nThe chance is what the prices of options imply. It is not a forecast.\n";
+    if chain.source != Source::BidAsk {
+        out += "There are no bids and asks in this file, so the real cost is a little higher.\n";
+    }
     Ok(out)
 }
 
@@ -627,7 +723,7 @@ fn read_file(path: &str) -> CliResult<String> {
 
 /// Reads the files with the option prices, once all other options are taken. Also
 /// gives a line on where the prices come from, unless it goes without saying.
-fn read_quotes(mut a: Args) -> CliResult<(Vec<chain::Quote>, String)> {
+fn read_quotes(mut a: Args) -> CliResult<(Table, String)> {
     let file = a.required("file")?;
     let expiries = a.text("expiry").unwrap_or_default();
     a.finish()?;
@@ -650,7 +746,10 @@ fn read_quotes(mut a: Args) -> CliResult<(Vec<chain::Quote>, String)> {
         let mut years = None;
         if !table::has_expiries(text).map_err(|e| explain((place, e)))? {
             undated.push(paths[place]);
-            years = left.next().map(parse_expiry).transpose()?;
+            years = left
+                .next()
+                .map(|text| parse_time("expiry", text))
+                .transpose()?;
         }
         if years.is_some_and(|years| years <= 0.0) {
             return Err("--expiry must be above zero".into());
@@ -682,7 +781,7 @@ fn read_quotes(mut a: Args) -> CliResult<(Vec<chain::Quote>, String)> {
     };
     let note = format!("{source}{left_out}");
     let end = if note.is_empty() { "" } else { "\n" };
-    Ok((table.quotes, format!("{}{end}", note.trim_end())))
+    Ok((table, format!("{}{end}", note.trim_end())))
 }
 
 /// The spot that was given, or the one that the quotes point to.
@@ -693,7 +792,7 @@ fn spot_or_found(given: Option<f64>, quotes: &[chain::Quote]) -> CliResult<f64> 
 
 fn cmd_parity(mut a: Args) -> CliResult<String> {
     let given = a.number_if_given("spot")?;
-    let (quotes, mut note) = read_quotes(a)?;
+    let (Table { quotes, .. }, mut note) = read_quotes(a)?;
     let spot = spot_or_found(given, &quotes)?;
     let found = Parity::fit(spot, &quotes).map_err(say)?;
     if given.is_none() {
@@ -748,6 +847,7 @@ fn cmd_parity(mut a: Args) -> CliResult<String> {
 struct Chain {
     market: ForwardCurve,
     quotes: Vec<chain::Quote>,
+    source: Source,
     /// What each quote is good for.
     verdicts: Vec<Verdict>,
     /// The volatilities that the curves follow.
@@ -761,7 +861,7 @@ impl Chain {
         let given = a.number_if_given("spot")?;
         let rate = a.number_if_given("rate")?;
         let dividend = a.number_if_given("dividend")?;
-        let (quotes, mut note) = read_quotes(a)?;
+        let (Table { quotes, source, .. }, mut note) = read_quotes(a)?;
         let spot = spot_or_found(given, &quotes)?;
         let mut read = Vec::new();
         if given.is_none() {
@@ -805,6 +905,7 @@ impl Chain {
         Ok(Chain {
             market,
             quotes,
+            source,
             verdicts,
             used,
             note,
@@ -813,6 +914,34 @@ impl Chain {
 
     fn surface(&self) -> CliResult<Surface> {
         Surface::fit(&self.market, &self.used).map_err(say)
+    }
+
+    /// The quote of an option.
+    fn find(&self, option: &Vanilla) -> CliResult<(&chain::Quote, &Verdict)> {
+        let mut quotes = self.quotes.iter().zip(&self.verdicts);
+        if let Some(found) = quotes.find(|(quote, _)| quote.option == *option) {
+            return Ok(found);
+        }
+        // The nearest strikes on either side that would do.
+        let like =
+            |q: &&chain::Quote| q.option.kind == option.kind && q.option.expiry == option.expiry;
+        let strikes = || self.quotes.iter().filter(like).map(|q| q.option.strike);
+        let below = strikes().filter(|&k| k < option.strike).reduce(f64::max);
+        let above = strikes().filter(|&k| k > option.strike).reduce(f64::min);
+        let near = match (below, above) {
+            (Some(a), Some(b)) => format!("The nearest that do are {a} and {b}"),
+            (Some(k), None) | (None, Some(k)) => format!("The nearest that does is {k}"),
+            (None, None) => "None with this expiry does".into(),
+        };
+        let kind = format!("{:?}", option.kind).to_lowercase();
+        let missing = match self.source {
+            Source::BidAsk => "bid and ask",
+            Source::Price | Source::LastTrade => "price",
+        };
+        let strike = option.strike;
+        Err(format!(
+            "--strikes: the {kind} {strike} has no {missing}. {near}"
+        ))
     }
 }
 
@@ -834,6 +963,7 @@ fn cmd_surface(a: Args) -> CliResult<String> {
         verdicts,
         used,
         note,
+        ..
     } = chain;
 
     let mut out = note;
@@ -1082,6 +1212,7 @@ fn cmd_smile(a: Args) -> CliResult<String> {
         verdicts,
         used,
         note,
+        ..
     } = Chain::read(a)?;
     let fit = heston::calibrate(&market, &used);
 

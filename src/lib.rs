@@ -13,7 +13,7 @@
 //! | [`barrier`], [`asian`] | closed forms for path-dependent options |
 //! | [`implied_vol`] | volatility from a price, European or American |
 //! | [`heston`] | stochastic volatility: pricing, simulation, calibration |
-//! | [`strategy`] | multi-leg positions |
+//! | [`strategy`] | multi-leg positions, with one volatility or at quoted prices |
 //! | [`surface`] | SVI volatility surface, arbitrage checks, local volatility |
 //! | [`vol_index`] | the volatility that all options expect together, as India VIX shows it |
 //! | [`hedging`] | profit and loss of a delta hedge run in discrete steps |

@@ -1,7 +1,84 @@
-//! Multi-leg positions: value, Greeks, payoff, break-evens and extremes.
+//! Multi-leg positions: cost, value, Greeks, payoff, break-evens and extremes.
+//!
+//! A position can be valued with one volatility for all options, in a [`Market`], or
+//! with the curves of a [`Surface`] fitted to quotes. The same quotes say what it
+//! costs to open.
+//!
+//! ```
+//! use options_pricer::chain::{self, Quote};
+//! use options_pricer::strategy::Strategy;
+//! use options_pricer::surface::Surface;
+//! use options_pricer::{black_scholes, Market, Vanilla};
+//! let market = Market::new(100.0, 0.04, 0.0, 0.0);
+//! let mut quotes = Vec::new();
+//! for i in 0..9 {
+//!     let strike = 80.0 + 5.0 * i as f64;
+//!     let vol = 0.2 + 0.001 * (100.0 - strike);
+//!     for option in [Vanilla::call(strike, 0.5), Vanilla::put(strike, 0.5)] {
+//!         let price = black_scholes::price(&market.with_vol(vol), &option)?;
+//!         // Buyers bid 0.05 less than this, and sellers ask 0.05 more.
+//!         quotes.push(Quote { option, price, error: 0.05 });
+//!     }
+//! }
+//! let verdicts = chain::screen(&market, &quotes);
+//! let used: Vec<_> = verdicts.iter().filter_map(|v| v.used()).collect();
+//! let surface = Surface::fit(&market, &used)?;
+//!
+//! let spread = Strategy::bull_call_spread(100.0, 110.0, 0.5)?;
+//! let cost = spread.cost(&quotes, market.spot)?;
+//! // Both options together cost 0.10 more than they are worth.
+//! assert!((cost - spread.value(&surface)? - 0.1).abs() < 0.01);
+//! let profile = spread.profile_at(cost, &surface)?;
+//! assert!((profile.break_evens[0] - (100.0 + cost)).abs() < 1e-9);
+//! # Ok::<(), options_pricer::PricingError>(())
+//! ```
 
 use crate::black_scholes::{self, DigitalPayout, Greeks};
+use crate::chain::Quote;
+use crate::surface::Surface;
 use crate::types::{finite, invalid, Market, OptionKind, Result, Vanilla};
+
+/// A volatility for every option. In a [`Market`] all have the same, and a
+/// [`Surface`] has a curve for each expiry.
+pub trait Smile {
+    fn spot(&self) -> f64;
+
+    /// The market with the volatility of one option.
+    fn market_for(&self, option: &Vanilla) -> Result<Market>;
+
+    /// The chance that the spot ends below a level, as these volatilities imply it.
+    fn chance_below(&self, level: f64, expiry: f64) -> Result<f64>;
+}
+
+impl Smile for Market {
+    fn spot(&self) -> f64 {
+        self.spot
+    }
+
+    fn market_for(&self, _: &Vanilla) -> Result<Market> {
+        Ok(*self)
+    }
+
+    fn chance_below(&self, level: f64, expiry: f64) -> Result<f64> {
+        let digital = Vanilla::put(level, expiry);
+        let price = black_scholes::digital(self, &digital, DigitalPayout::Cash(1.0))?;
+        Ok(price / self.discount(expiry))
+    }
+}
+
+impl Smile for Surface {
+    fn spot(&self) -> f64 {
+        self.spot()
+    }
+
+    fn market_for(&self, option: &Vanilla) -> Result<Market> {
+        self.market(option.strike, option.expiry)
+    }
+
+    fn chance_below(&self, level: f64, expiry: f64) -> Result<f64> {
+        self.chance_below(level, expiry)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Instrument {
@@ -36,8 +113,8 @@ pub struct Profile {
     /// case gains. `None` when it has no limit.
     pub max_loss: Option<f64>,
     /// Probability of ending with a profit if the spot grows at the interest
-    /// rate and has the market's volatility. That is the assumption behind the
-    /// prices, not a forecast.
+    /// rate and moves as much as the options expect. That is the assumption behind
+    /// the prices, not a forecast.
     pub chance_of_profit: f64,
 }
 
@@ -147,21 +224,49 @@ impl Strategy {
         &self.legs
     }
 
-    /// Black-Scholes value of the whole position.
-    pub fn value(&self, m: &Market) -> Result<f64> {
+    /// What it costs to open the position at these quotes. Negative if it brings
+    /// money in.
+    ///
+    /// Every option is bought at its price plus the [`Quote::error`], and sold at the
+    /// price less the error. When prices are halfway between bid and ask, these are
+    /// the ask and the bid. Shares change hands at the spot.
+    pub fn cost(&self, quotes: &[Quote], spot: f64) -> Result<f64> {
         self.legs.iter().try_fold(0.0, |total, leg| {
             let unit = match leg.instrument {
-                Instrument::Option(o) => black_scholes::price(m, &o)?,
-                Instrument::Underlying => m.spot,
+                Instrument::Option(o) => {
+                    let Some(quote) = quotes.iter().find(|q| q.option == o) else {
+                        let name = match o.kind {
+                            OptionKind::Call => "strike of a call",
+                            OptionKind::Put => "strike of a put",
+                        };
+                        return Err(invalid(name, o.strike, "among the quotes"));
+                    };
+                    quote.price + leg.quantity.signum() * quote.error
+                }
+                Instrument::Underlying => spot,
             };
             Ok(total + leg.quantity * unit)
         })
     }
 
-    pub fn greeks(&self, m: &Market) -> Result<Greeks> {
+    /// Black-Scholes value of the whole position, each option with its own
+    /// volatility.
+    pub fn value(&self, m: &impl Smile) -> Result<f64> {
+        self.legs.iter().try_fold(0.0, |total, leg| {
+            let unit = match leg.instrument {
+                Instrument::Option(o) => black_scholes::price(&m.market_for(&o)?, &o)?,
+                Instrument::Underlying => m.spot(),
+            };
+            Ok(total + leg.quantity * unit)
+        })
+    }
+
+    /// Greeks of the whole position. When the spot moves, every option keeps its
+    /// volatility.
+    pub fn greeks(&self, m: &impl Smile) -> Result<Greeks> {
         self.legs.iter().try_fold(Greeks::default(), |total, leg| {
             let unit = match leg.instrument {
-                Instrument::Option(o) => black_scholes::greeks(m, &o)?,
+                Instrument::Option(o) => black_scholes::greeks(&m.market_for(&o)?, &o)?,
                 Instrument::Underlying => Greeks {
                     delta: 1.0,
                     ..Greeks::default()
@@ -189,11 +294,18 @@ impl Strategy {
         self.expiry
     }
 
-    /// Break-evens and extremes, found exactly from the corners of the
-    /// piecewise-linear payoff. Interest on the premium is ignored, as is usual
-    /// for payoff diagrams.
-    pub fn profile(&self, m: &Market) -> Result<Profile> {
-        let cost = self.value(m)?;
+    /// Break-evens and extremes of a position that costs what it is worth.
+    pub fn profile(&self, m: &impl Smile) -> Result<Profile> {
+        self.profile_at(self.value(m)?, m)
+    }
+
+    /// Break-evens and extremes of a position that was opened at any other cost, such
+    /// as [`Strategy::cost`].
+    ///
+    /// They are found exactly from the corners of the piecewise-linear payoff.
+    /// Interest on the cost is ignored, as is usual for payoff diagrams.
+    pub fn profile_at(&self, cost: f64, m: &impl Smile) -> Result<Profile> {
+        finite("cost", cost)?;
         let mut corners = vec![0.0];
         for leg in &self.legs {
             if let Instrument::Option(o) = leg.instrument {
@@ -242,16 +354,19 @@ impl Strategy {
 
         // The profit keeps its sign between break-evens, so one spot from each
         // stretch settles it.
-        let mut chance_of_profit = 0.0;
+        let (mut chance_of_profit, mut low, mut chance_below_low) = (0.0, 0.0, 0.0);
         for i in 0..=break_evens.len() {
-            let low = if i == 0 { 0.0 } else { break_evens[i - 1] };
-            let (inside, chance_above_high) = match break_evens.get(i) {
-                Some(&high) => (0.5 * (low + high), self.chance_above(m, high)?),
-                None => (2.0 * low.max(top), 0.0),
+            let (high, inside, chance_below_high) = match break_evens.get(i) {
+                Some(&high) => {
+                    let chance = m.chance_below(high, self.expiry)?;
+                    (high, 0.5 * (low + high), chance)
+                }
+                None => (f64::INFINITY, 2.0 * low.max(top), 1.0),
             };
             if profit(inside) > 0.0 {
-                chance_of_profit += self.chance_above(m, low)? - chance_above_high;
+                chance_of_profit += chance_below_high - chance_below_low;
             }
+            (low, chance_below_low) = (high, chance_below_high);
         }
 
         Ok(Profile {
@@ -262,18 +377,6 @@ impl Strategy {
             max_loss: (final_slope >= 0.0).then_some(0.0 - worst),
             chance_of_profit,
         })
-    }
-
-    /// Probability that the spot ends above a level.
-    fn chance_above(&self, m: &Market, level: f64) -> Result<f64> {
-        if level <= 0.0 {
-            return Ok(1.0);
-        }
-        let digital = Vanilla::call(level, self.expiry);
-        Ok(
-            black_scholes::digital(m, &digital, DigitalPayout::Cash(1.0))?
-                / m.discount(self.expiry),
-        )
     }
 }
 

@@ -465,6 +465,11 @@ impl Surface {
         point
     }
 
+    /// The share price today.
+    pub fn spot(&self) -> f64 {
+        self.curve.spot()
+    }
+
     /// The forward price at any expiry.
     pub fn forward(&self, expiry: f64) -> Result<f64> {
         let forward = self.curve.at(expiry).forward(expiry);
@@ -486,10 +491,15 @@ impl Surface {
         Ok((self.point(k, expiry).w / expiry).sqrt())
     }
 
+    /// The market for one option, with the volatility of its strike and expiry.
+    pub fn market(&self, strike: f64, expiry: f64) -> Result<Market> {
+        let vol = self.vol(strike, expiry)?;
+        Ok(self.curve.at(expiry).with_vol(vol))
+    }
+
     /// The price of a European option with any strike and expiry, quoted or not.
     pub fn price(&self, o: &Vanilla) -> Result<f64> {
-        let vol = self.vol(o.strike, o.expiry)?;
-        black_scholes::price(&self.curve.at(o.expiry).with_vol(vol), o)
+        black_scholes::price(&self.market(o.strike, o.expiry)?, o)
     }
 
     /// The volatility that options of all strikes expect together until some time from
