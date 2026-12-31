@@ -452,6 +452,12 @@ form h2 {
 .pair:has(> button) {
   gap: 8px;
 }
+.more-expiries {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
 .choice {
   display: flex;
   gap: 2px;

@@ -212,9 +212,9 @@ The call 24900 for expiry 0.082 looks old or wrong: 115.125 means 13.83% volatil
 The call 25000 for expiry 0.159 looks old or wrong: 104.925 means 9.57% volatility, and the curve says 11.62%.
 
 Implied / local volatility
- expiry        21610.05        22810.61        24011.17        25211.73        26412.29
-  0.082 17.77% / 23.52% 15.57% / 18.60% 13.22% / 13.45% 11.28% / 10.06% 11.01% / 10.98%
-  0.159 17.50% / 22.62% 15.45% / 18.17% 13.28% / 13.54%  11.37% / 9.74% 10.97% / 10.92%
+ expiry         21610.05         22810.61         24011.17         25211.73         26412.29
+  0.082  17.77% / 23.52%  15.57% / 18.60%  13.22% / 13.45%  11.28% / 10.06%  11.01% / 10.98%
+  0.159  17.50% / 22.62%  15.45% / 18.17%  13.28% / 13.54%   11.37% / 9.74%  10.97% / 10.92%
 
 No static arbitrage within 3 standard deviations.
 ```
@@ -247,9 +247,9 @@ So these prices give the index a chance of 8 in 10 to end between about 22,900 a
 
 One file can hold several tables too. Put a line such as `Expiry 30d` above each, and leave out `--expiry`.
 
-[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Paste the table under "Your quotes" or open the file there, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that. The page takes everything else from the prices, and the table stays on your device.
+[The page](https://ramcmishramail-wq.github.io/options-pricer/#quotes) does all this without a command line. Under "Your quotes", paste a table or open its file, and enter the date when the options expire. A file name such as `option-chain-ED-NIFTY-28-Jan-2027.csv` answers even that, so several such files can be opened at once. "Add another expiry" puts one more table beside those you have. The page takes everything else from the prices, and the tables stay on your device.
 
-![The page with the chances that the sample table gives to each final share price](docs/quotes.png)
+![The page with the chances that the sample tables give to each final share price](docs/quotes.png)
 
 The tables in [`data/sample_table.csv`](data/sample_table.csv) and [`data/sample_table_later.csv`](data/sample_table_later.csv) are made up by [`examples/sample_table.rs`](examples/sample_table.rs), with an interest rate of 6.5%. Three of the prices are old on purpose, and the command found all three. The options expire too soon to pin down the rate, but the curves do not depend on it: the forward prices are what counts.
 
@@ -265,7 +265,7 @@ Black-Scholes assumes the seller of an option adjusts the hedge at every instant
 - **Against each other:** trees, the grid and simulation must agree with the closed forms on random contracts, within their own error.
 - **Against theory:** the chances read from the quotes of a known model are the model's own, simulating the local volatility gives back the prices it was built from, hedging error shrinks with the square root of the number of trades, put-call parity, knock-in plus knock-out equals the plain option, and every Greek matches a numerical derivative.
 - **Against QuantLib:** 1,050 random contracts priced by [QuantLib](https://www.quantlib.org), an independent and widely used library. [`generate.py`](tests/quantlib/generate.py) makes them, and can make more.
-- **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, and reloads it. Without Chrome, that part is skipped.
+- **In the browser:** the WebAssembly build is checked against published prices. Chrome then opens every view of the page, types good and bad inputs, opens files, pastes tables, and reloads it. Without Chrome, that part is skipped.
 
 ```sh
 cargo test

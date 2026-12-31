@@ -164,6 +164,11 @@ fn uneven_dividends_do_no_harm() {
     let middle = 67.0 / 365.0;
     let expected = truth.at(middle).forward(middle);
     assert!((surface.forward(middle).unwrap() - expected).abs() < 0.5);
+    // It gives back the prices, even of options in the money, which it did not see.
+    for quote in quotes.iter().step_by(7) {
+        let price = surface.price(&quote.option).unwrap();
+        assert!((price - quote.price).abs() < 2.5, "{price} for {quote:?}");
+    }
     // Half of the chances lie below the median, wherever the forward price is.
     for expiry in DAYS.map(|d| d / 365.0) {
         let median = surface.quantile(0.5, expiry).unwrap();

@@ -51,7 +51,7 @@ pub struct Table {
 /// Exchanges show one expiry at a time and do not repeat it in the table. Then
 /// `expiry`, in years, has to say it; see [`has_expiries`]. Or a line such as
 /// `Expiry 30d` above the table does. That way a text can hold several tables, one
-/// for each expiry.
+/// for each expiry. A list with a column for the expiry needs no such line.
 ///
 /// ```
 /// use options_pricer::table::{self, Source};
@@ -159,7 +159,8 @@ struct Part<'a> {
     rows: Vec<Row<'a>>,
 }
 
-/// Cuts a text at lines such as `Expiry 30d`.
+/// Cuts a text at lines such as `Expiry 30d`, and where a list with a column for
+/// the expiry follows something else.
 fn parts(text: &str) -> Vec<Part<'_>> {
     let part = |line, expiry| Part {
         line,
@@ -168,14 +169,16 @@ fn parts(text: &str) -> Vec<Part<'_>> {
     };
     let (mut parts, mut last) = (Vec::new(), part(1, None));
     for row in rows(text) {
-        match row.heading() {
-            None => last.rows.push(row),
-            Some(expiry) => {
-                let above = std::mem::replace(&mut last, part(row.line, Some(expiry)));
-                if above.expiry.is_some() || !above.rows.is_empty() {
-                    parts.push(above);
-                }
+        let heading = row.heading();
+        let list = is_header(&row) && has_role(&row, Role::Expiry);
+        if heading.is_some() || (list && last.rows.iter().any(is_header)) {
+            let above = std::mem::replace(&mut last, part(row.line, heading));
+            if above.expiry.is_some() || !above.rows.is_empty() {
+                parts.push(above);
             }
+        }
+        if heading.is_none() {
+            last.rows.push(row);
         }
     }
     parts.push(last);
@@ -269,13 +272,16 @@ impl<'a> Part<'a> {
     }
 }
 
+/// Whether a column of this row, taken as the header, has this meaning.
+fn has_role(row: &Row, wanted: Role) -> bool {
+    row.columns()
+        .filter_map(|column| meaning(column.name))
+        .any(|(role, _)| role == wanted)
+}
+
 fn is_header(row: &Row) -> bool {
-    let has = |wanted: &[Role]| {
-        row.columns()
-            .filter_map(|column| meaning(column.name))
-            .any(|(role, _)| wanted.contains(&role))
-    };
-    has(&[Role::Strike]) && has(&[Role::Bid, Role::Ask, Role::Last, Role::Price])
+    let prices = [Role::Bid, Role::Ask, Role::Last, Role::Price];
+    has_role(row, Role::Strike) && prices.iter().any(|&role| has_role(row, role))
 }
 
 /// Whether names that stood on separate lines belong to the columns below them.

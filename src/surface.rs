@@ -11,6 +11,7 @@
 //! surface can be checked for static arbitrage and turned into Dupire's local
 //! volatility.
 
+use crate::black_scholes;
 use crate::heston::VolQuote;
 use crate::math::{norm_cdf, norm_pdf, quantile};
 use crate::monte_carlo::{run, McConfig, McResult};
@@ -402,6 +403,12 @@ impl Surface {
         positive("expiry", expiry)?;
         let k = self.moneyness(strike, expiry)?;
         Ok((self.point(k, expiry).w / expiry).sqrt())
+    }
+
+    /// The price of a European option with any strike and expiry, quoted or not.
+    pub fn price(&self, o: &Vanilla) -> Result<f64> {
+        let vol = self.vol(o.strike, o.expiry)?;
+        black_scholes::price(&self.curve.at(o.expiry).with_vol(vol), o)
     }
 
     /// The chance that the share ends below a level, as the prices of options

@@ -31,7 +31,7 @@
     </nav>
     <div class="result">
       <h1 id="headline" aria-live="polite">Loading the pricing engine</h1>
-      <p id="summary">It is about 430 KB and runs in your browser.</p>
+      <p id="summary">It is about 450 KB and runs in your browser.</p>
     </div>
   </div>
 </header>
@@ -104,10 +104,10 @@
       <textarea id="chain" rows="12" spellcheck="false" aria-describedby="chain-read chain-help"></textarea>
       <p class="help" id="chain-read" role="status"></p>
       <div class="pair">
-        <button type="button" id="open-chain">Open a file</button>
-        <button type="button" id="sample-table">Sample table</button>
+        <button type="button" id="open-chain">Open files</button>
+        <button type="button" id="sample-table">Sample tables</button>
         <button type="button" id="sample-chain">Sample list</button>
-        <input type="file" id="chain-file" hidden>
+        <input type="file" id="chain-files" multiple hidden>
       </div>
       <div class="fields" id="days-fields">
         <div class="field">
@@ -116,9 +116,14 @@
           <small id="chain-expiry-note"></small>
         </div>
       </div>
+      <div class="more-expiries" id="more-expiries">
+        <button type="button" id="add-chain">Add another expiry</button>
+        <p class="help">Choose its file, or paste its table into the box.</p>
+        <input type="file" id="more-files" multiple hidden>
+      </div>
       <div class="fields" id="quotes-fields"></div>
       <button type="button" id="use-rates">Read these from the quotes</button>
-      <p class="help" id="chain-help">A table is what exchanges show: one strike per line, with the calls left of it and the puts right. A list has the columns type, strike, expiry and price, where 0.5 is half a year and 30d is 30 days. Both stay on your device.</p>
+      <p class="help" id="chain-help">A table is what exchanges show: one strike per line, with the calls left of it and the puts right. There can be several, each below a line such as Expiry 30d. A list has the columns type, strike, expiry and price, where 0.5 is half a year and 30d is 30 days. All of this stays on your device.</p>
     </section>
     <button type="button" id="reset" data-view="option strategy hedging methods smile">Reset every input</button>
   </form>
@@ -207,7 +212,7 @@
       <p>A call and a put with the same strike differ in price by an amount that depends on interest and dividends, but not on volatility. So quotes for both give the two rates away. This works for European options, which can only be exercised at expiry.</p>
       <p id="rates-text" class="answer"></p>
       <div class="scroll"><table id="rates"></table></div>
-      <p class="note" id="rates-note">The forward price is what you would agree today to pay for a share at expiry. It is much more certain than the two rates.</p>
+      <p class="note" id="rates-note">The forward price is what you would agree today to pay for a share at expiry. It is much more certain than the two rates, so the options of each expiry are priced with their own.</p>
     </section>
 
     <section data-view="methods">

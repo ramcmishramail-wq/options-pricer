@@ -10,6 +10,7 @@ use options_pricer::american::{self, American};
 use options_pricer::chain::{self, Quote, Verdict};
 use options_pricer::finite_difference::{self, Grid};
 use options_pricer::hedging::{self, HedgePlan};
+use options_pricer::heston::VolQuote;
 use options_pricer::parity::{self, Parity};
 use options_pricer::portfolio::{self, Book, Change, Holding};
 use options_pricer::strategy::Strategy;
@@ -17,8 +18,8 @@ use options_pricer::surface::{Arbitrage, Surface};
 use options_pricer::table::{self, Source};
 use options_pricer::tree::{self, TreeKind};
 use options_pricer::{
-    black_scholes, heston, implied_vol, monte_carlo, HestonParams, Market, McConfig, OptionKind,
-    PricingError, Style, Vanilla,
+    black_scholes, heston, implied_vol, monte_carlo, ForwardCurve, HestonParams, Market, McConfig,
+    OptionKind, PricingError, Style, Vanilla,
 };
 use std::cell::RefCell;
 use std::error::Error;
@@ -31,6 +32,9 @@ thread_local! {
     static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     /// Read by [`open_chain`] and used by the functions after it.
     static QUOTES: RefCell<Vec<Quote>> = const { RefCell::new(Vec::new()) };
+    /// The market behind the quotes and those worth following, found by
+    /// [`screen_chain`] and used by [`fit_chain`].
+    static SCREENED: RefCell<Option<(ForwardCurve, Vec<VolQuote>)>> = const { RefCell::new(None) };
     /// Fitted by [`fit_chain`] and read by the functions after it.
     static SURFACE: RefCell<Option<Surface>> = const { RefCell::new(None) };
     /// Read by [`read_book`] and used by the functions after it.
@@ -622,23 +626,25 @@ pub extern "C" fn book_explained(spot: f64, vol: f64, years: f64) -> i32 {
 }
 
 /// Reads the option prices written to [`input_ptr`] and keeps them. Gives 1 if
-/// the text does not say when the options expire, or 0; where the prices come
-/// from, with 0 for a single price, 1 for halfway between bid and ask and 2 for
-/// the last trade; and how many options have no such price. Then come, for each
-/// quote, 1 for a put or 0 for a call, strike, expiry and price.
+/// the text does not say when the options of its first table expire, or 0; where
+/// the prices come from, with 0 for a single price, 1 for halfway between bid and
+/// ask and 2 for the last trade; and how many options have no such price. Then
+/// come, for each quote, 1 for a put or 0 for a call, strike, expiry and price.
 ///
 /// `years` is the time left where the text does not say it. As long as this is 0
-/// too, there are no quotes.
+/// too, the expiry of those quotes is 0, and none are kept.
 #[no_mangle]
 pub extern "C" fn open_chain(years: f64) -> i32 {
     reply(|| {
         QUOTES.with(|q| q.borrow_mut().clear());
+        SCREENED.with(|s| *s.borrow_mut() = None);
         let text = input_text();
         let undated = !table::has_expiries(&text)?;
-        if undated && years == 0.0 {
-            return Ok(vec![1.0, 0.0, 0.0]);
-        }
-        let table = table::read(&text, undated.then_some(years))?;
+        let unknown = undated && years == 0.0;
+        // Mistakes in a table should show before anybody looks up its date.
+        const ANY: f64 = f64::MIN_POSITIVE;
+        let given = undated.then_some(if unknown { ANY } else { years });
+        let table = table::read(&text, given)?;
         let source = match table.source {
             Source::Price => 0.0,
             Source::BidAsk => 1.0,
@@ -647,9 +653,12 @@ pub extern "C" fn open_chain(years: f64) -> i32 {
         let mut out = vec![f64::from(u8::from(undated)), source, table.unpriced as f64];
         for q in &table.quotes {
             let put = f64::from(u8::from(q.option.kind == OptionKind::Put));
-            out.extend([put, q.option.strike, q.option.expiry, q.price]);
+            let expiry = Some(q.option.expiry).filter(|&years| years != ANY);
+            out.extend([put, q.option.strike, expiry.unwrap_or(0.0), q.price]);
         }
-        QUOTES.with(|q| *q.borrow_mut() = table.quotes);
+        if !unknown {
+            QUOTES.with(|q| *q.borrow_mut() = table.quotes);
+        }
         Ok(out)
     })
 }
@@ -699,38 +708,53 @@ pub extern "C" fn chain_suspects(spot: f64) -> i32 {
     })
 }
 
+/// The market behind the quotes, with the forward price that the calls and puts
+/// of each expiry agree on. A rate that nobody knows is not a number (NaN). The
+/// quotes tell it, or else it counts as 0.
+fn market(spot: f64, rate: f64, dividend: f64, quotes: &[Quote]) -> Answer<ForwardCurve> {
+    let known = |rate: f64| (!rate.is_nan()).then_some(rate);
+    if let Ok(found) = Parity::fit(spot, quotes) {
+        return Ok(found.curve(known(rate), known(dividend))?);
+    }
+    let [rate, dividend] = [rate, dividend].map(|rate| known(rate).unwrap_or(0.0));
+    let m = Market::new(spot, rate, dividend, 0.0);
+    m.validate()?;
+    Ok(ForwardCurve::from(&m))
+}
+
 /// The volatility behind each quote of the chain, and whether the curve follows
 /// it: 0 for yes, 1 for no because it is in the money, 2 for no because the price
 /// looks wrong. The volatility is not a number (NaN) if the price does not tell.
+/// Neither is a rate that nobody knows.
 #[no_mangle]
 pub extern "C" fn screen_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
     with_quotes(|quotes| {
-        let m = Market::new(spot, rate, dividend, 0.0);
-        m.validate()?;
+        let m = market(spot, rate, dividend, quotes)?;
         let place = |verdict: &Verdict| match verdict {
             Verdict::Used(_) => 0.0,
             Verdict::Spare(_) | Verdict::Vague => 1.0,
             Verdict::Odd(_) | Verdict::Impossible(_) => 2.0,
         };
-        Ok(chain::screen(&m, quotes)
+        let verdicts = chain::screen(&m, quotes);
+        let used = verdicts.iter().filter_map(Verdict::used).collect();
+        SCREENED.with(|s| *s.borrow_mut() = Some((m, used)));
+        Ok(verdicts
             .iter()
             .flat_map(|v| [v.vol().map_or(f64::NAN, |vol| vol.vol), place(v)])
             .collect())
     })
 }
 
-/// Fits a volatility curve to each expiry of the chain. Gives the expiry and the
-/// typical fitting error of each.
+/// Fits a volatility curve to each expiry, after [`screen_chain`]. Gives the expiry
+/// and the typical fitting error of each.
 #[no_mangle]
-pub extern "C" fn fit_chain(spot: f64, rate: f64, dividend: f64) -> i32 {
-    with_quotes(|quotes| {
+pub extern "C" fn fit_chain() -> i32 {
+    reply(|| {
         SURFACE.with(|s| *s.borrow_mut() = None);
-        let m = Market::new(spot, rate, dividend, 0.0);
-        let used: Vec<_> = chain::screen(&m, quotes)
-            .iter()
-            .filter_map(Verdict::used)
-            .collect();
-        let surface = Surface::fit(&m, &used)?;
+        let surface = SCREENED.with(|s| match &*s.borrow() {
+            Some((m, used)) => Ok(Surface::fit(m, used)?),
+            None => Err(Box::<dyn Error>::from("there are no quotes yet")),
+        })?;
         let summary = surface
             .slices()
             .iter()
@@ -765,6 +789,12 @@ pub extern "C" fn surface_curve(years: f64, low: f64, high: f64, count: i32) -> 
         }
         Ok(out)
     })
+}
+
+/// The price of a European option with any strike and expiry, quoted or not.
+#[no_mangle]
+pub extern "C" fn surface_price(put: i32, strike: f64, years: f64) -> i32 {
+    with_surface(|s| Ok(vec![s.price(&vanilla(put, strike, years))?]))
 }
 
 /// The level that the price ends below with a given chance.

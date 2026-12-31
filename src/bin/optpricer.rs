@@ -881,7 +881,7 @@ fn cmd_surface(a: Args) -> CliResult<String> {
     let _ = write!(out, "\nImplied / local volatility\n{:>7}", "expiry");
     let strikes = levels_around(m.spot(), &used);
     for k in strikes {
-        let _ = write!(out, "{k:>16.2}");
+        let _ = write!(out, "{k:>17.2}");
     }
     out.push('\n');
     for s in surface.slices() {
@@ -891,7 +891,7 @@ fn cmd_surface(a: Args) -> CliResult<String> {
             let local = surface
                 .local_vol(k, s.expiry)
                 .map_or("-".into(), |v| percent(v, 2));
-            let _ = write!(out, "{:>16}", format!("{implied} / {local}"));
+            let _ = write!(out, "{:>17}", format!("{implied} / {local}"));
         }
         out.push('\n');
     }

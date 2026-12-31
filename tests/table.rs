@@ -159,12 +159,20 @@ fn several_tables_are_read_as_one() {
     let text = format!("Prices of today\n{near}\nExpiry 58d\n{far}");
     assert_eq!(has_expiries(&text), Ok(false));
     assert_eq!(read(&text, days(30.0)).unwrap(), both);
-    // A list says it for each option.
+    // A list says it for each option, so it can come before or after a table.
     let list = "type,strike,expiry,price\ncall,90,30d,12.1\nput,90,30d,1.5\n\
                 call,100,30d,5.3\nput,100,30d,4.6\n";
     let text = format!("{list}\nExpiry 58d\n{far}");
     assert_eq!(has_expiries(&text), Ok(true));
     assert_eq!(read(&text, None).unwrap(), both);
+    let text = format!("{far}{list}{list}");
+    assert_eq!(has_expiries(&text), Ok(false));
+    let quotes = read(&text, days(58.0)).unwrap().quotes;
+    assert_eq!(quotes[..4], both.quotes[4..]);
+    assert_eq!([&quotes[4..8], &quotes[8..]], [&both.quotes[..4]; 2]);
+    // Some tables have their names again at the bottom.
+    let text = format!("{near}call,strike,put\n");
+    assert_eq!(read(&text, days(30.0)).unwrap().quotes, both.quotes[..4]);
     // Other lines above a table do not count, and neither does a column.
     for line in ["Expiry date", "Expiry 28-Jan-2027", "Expiry 0d", "Expiry"] {
         let text = format!("{line}\n{near}");
