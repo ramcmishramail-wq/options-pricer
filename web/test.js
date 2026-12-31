@@ -511,9 +511,11 @@ test(
     });
 
     await t.test("the strikes of a position can be chosen", async () => {
-      const strikes = `answer = ["quoted-expiry", "q0", "q1", "q2", "q3"].map(value)`;
-      const choose = (script) =>
-        page.act("quotes", `${script}; await wait(); ${strikes}`);
+      const menus = `answer = ["quoted-expiry", "q0", "q1", "q2", "q3"].map(value)`;
+      const choose = async (script) => {
+        const { headline, text } = await page.act("quotes", script);
+        return { headline, text, ...(await page.act("quotes", menus)) };
+      };
       const start = await choose(`click("#quoted-4")`);
       assert.deepEqual(start.answer, ["0", "22300", "22900", "25200", "25800"]);
       // The others only move when they are in the way.
